@@ -1,0 +1,13 @@
+<launch>
+  <arg name="bag" />
+  <arg name="output" />
+  <arg name="ablation" default="false" />
+  <param name="/laserMapping/evaluation/research_ablation" value="$(arg ablation)" />
+  <env if="$(arg ablation)" name="SA_LIVO_ABLATION_OUTPUT" value="$(arg output)" />
+  <include file="$(find sa_livo)/launch/ncd.launch">
+    <arg name="camera" value="cam0" />
+    <arg name="loop_enabled" value="true" />
+    <arg name="direct_bag_path" value="$(arg bag)" />
+    <arg name="output_dir" value="$(arg output)" />
+  </include>
+</launch>

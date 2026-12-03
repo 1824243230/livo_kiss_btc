@@ -1,0 +1,40 @@
+# NCD Collection 1, _2021-07-01-13-41-01-cam3-results-imucam.txt.
+# Kalibr's single-camera "cam0" is the right-side Alphasense cam3 in these bags.
+# Load after ncd.yaml, which supplies the LiDAR -> Alphasense IMU transform.
+common:
+  img_topic: "/alphasense_driver_ros/cam3/compressed"
+
+camera:
+  model: EquidistantCamera
+  width: 720
+  height: 540
+  scale: 1.0
+  fx: 353.4771977455599
+  fy: 352.49309892170646
+  cx: 359.3820102818009
+  cy: 246.0762257814033
+  k1: -0.03932015398330179
+  k2: -0.004740697084133104
+  k3: 0.0015352229232181549
+  k4: -0.0004047224742092007
+
+extrin_calib:
+  # T_cam3_lidar = T_ci (IMU -> camera, from Kalibr) * T_imu_lidar (ncd.yaml).
+  # Rcl is row-major. Pcl is in metres, expressed in the camera optical frame.
+  Rcl: [-0.99997431, -0.00431883, -0.00571998,
+         0.00568413,  0.00826834, -0.99994966,
+         0.00436591, -0.99995649, -0.00824358]
+  Pcl: [0.02787235935, -0.01693024725, -0.06670342367]
+
+time_offset:
+  # Kalibr and SA-LIVO both use t_imu = t_image + offset (seconds).
+  img_time_offset: 0.001773298597239114
+
+imu:
+  # Kalibr imu0 densities (acc, gyro): 0.019, 0.019. Bias random walks: 0.0043, 0.000266.
+  # The calibration run used 400 Hz. The two Quad bags publish Alphasense IMU at 200 Hz.
+  # SA-LIVO adds cov * dt^2; match Kalibr's density^2 * dt at nominal dt = 1/200 s.
+  acc_cov: 0.0722
+  gyr_cov: 0.0722
+  b_acc_cov: 0.003698
+  b_gyr_cov: 0.0000141512

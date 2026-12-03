@@ -1,0 +1,7 @@
+/build/
+/devel/
+/.deps/
+/.ros/
+/src/sa_livo/Log/
+__pycache__/
+*.pyc
