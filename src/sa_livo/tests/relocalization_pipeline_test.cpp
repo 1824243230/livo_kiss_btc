@@ -145,6 +145,16 @@ void extrinsics() {
   std::ofstream(out/"after.txt")<<snapshotMap(*mapper->voxelmap_manager);
   REQUIRE(before.size()==mapper->prior_map_->cloud().size());
   for(size_t i=0;i<before.size();++i)REQUIRE(before[i].getVector3fMap()==mapper->prior_map_->cloud()[i].getVector3fMap());
+  recovery.moving=true;
+  recovery.mean_gyro=Eigen::Vector3d(0.,0.,.8);
+  mapper->trusted_gyro_bias_=Eigen::Vector3d(.01,0.,0.);
+  recovery.angular_velocity_lidar=extrinsic.linear().transpose()*recovery.mean_gyro;
+  recovery.velocity_lidar=Eigen::Vector3d(.45,.08,.0);
+  mapper->applyRelocalization(recovery);
+  const Eigen::Vector3d imu_velocity=mapper->_state.rot_end.transpose()*mapper->_state.vel_end;
+  const Eigen::Vector3d lidar_velocity=imu_velocity+(recovery.mean_gyro-mapper->trusted_gyro_bias_).cross(extrinsic.translation());
+  REQUIRE(lidar_velocity.isApprox(extrinsic.linear()*recovery.velocity_lidar,1e-8));
+  REQUIRE(mapper->_state.bias_g.isApprox(mapper->trusted_gyro_bias_));
 }
 template<typename Function> void rejects(Function function) {bool rejected=false;try{function();}catch(const std::exception&){rejected=true;}REQUIRE(rejected);}
 void metadata() {
@@ -170,6 +180,39 @@ void sparsePose() {
   auto result=KissRelocalizer(fixture::config()).match(fixture::cloud("query"),*fixture::map(),Eigen::Vector3d(0,0,-1),cancel);
   logMatch(out/"global.txt",result);REQUIRE(correctPose(result));
 }
+void trackingWatchdog() {
+  auto mapper=makeTestMapper();
+  ScopedTestClock clock;
+  mapper->prior_map_=fixture::map();
+  mapper->localization_config_=fixture::config();
+  mapper->localization_=std::make_unique<RelocalizationManager>(mapper->localization_config_,mapper->prior_map_,
+                                                                Eigen::Matrix3d::Identity());
+  mapper->localization_status_pub_=mapper->nh.advertise<sa_livo::LocalizationStatus>("/test/watchdog_status",1);
+  auto& manager=*mapper->localization_;
+  manager.committed(10.);
+  auto tick=[&](double now) {
+    ros::Time::setNow(ros::Time(now));
+    mapper->last_timestamp_imu=mapper->last_timestamp_lidar=now;
+    return mapper->processLocalization();
+  };
+  Quality good;good.matches=100;good.points=200;good.raw_rms=.05;
+  for(int i=0;i<30;++i) {
+    good.stamp=10.+.1*i;
+    manager.updateQuality(good);
+    REQUIRE(!tick(good.stamp+1.5)); // fixed latency while both streams and the backend advance
+  }
+  REQUIRE(manager.valid() && !mapper->localizationOutputAllowed());
+  good.stamp+=1.5;manager.updateQuality(good);
+  REQUIRE(!tick(good.stamp+.1) && mapper->localizationOutputAllowed());
+  for(int i=0;i<10;++i) REQUIRE(!tick(good.stamp+.1)); // paused simulation
+  manager.updateQuality(good); // duplicate timestamp must not extend the deadline
+  REQUIRE(tick(good.stamp+1.11));
+  REQUIRE(manager.state()==State::WAIT_SENSOR && !mapper->localizationOutputAllowed());
+  REQUIRE(manager.reason().find("no synchronized tracking updates")!=std::string::npos);
+  auto epoch=manager.sensorEpoch();
+  REQUIRE(tick(5.));
+  REQUIRE(manager.sensorEpoch()>epoch && !mapper->localizationOutputAllowed());
+}
 }
 int main(int argc,char** argv) {
   ros::init(argc,argv,"relocalization_pipeline_test",ros::init_options::AnonymousName);
@@ -177,6 +220,6 @@ int main(int argc,char** argv) {
     {"complete_unique_and_ambiguous_places",complete_unique_and_ambiguous_places},{"KnownPoseRealRecovery",knownPose}, {"AmbiguousAndUnobservableRejected",ambiguous},
     {"FreshVerificationScans",freshScans}, {"ExtrinsicRecoveryAndFixedMap",extrinsics},
     {"MetadataRejection",metadata}, {"RelocalizationCheckersDetectWrongResults",checkers},
-    {"SparseKnownPoseRecovery",sparsePose}
+    {"SparseKnownPoseRecovery",sparsePose}, {"DelayedTrackingAndActualStall",trackingWatchdog}
   });
 }

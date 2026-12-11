@@ -9,6 +9,7 @@ uint8 TRACKING=6
 uint8 DEGRADED=7
 uint8 LOST=8
 uint8 FAILED=9
+uint8 COLLECTING=10
 std_msgs/Header header
 uint8 state
 string state_name

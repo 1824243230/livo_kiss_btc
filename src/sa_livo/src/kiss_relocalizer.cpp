@@ -25,6 +25,9 @@ Points points(const Cloud& cloud) {
   for (const auto& p : cloud) result.push_back(p.getVector3fMap());
   return result;
 }
+bool betterMatch(const MatchResult& a,const MatchResult& b) {
+  return a.overlap > b.overlap || (a.overlap == b.overlap && a.rmse < b.rmse);
+}
 bool observable(const Eigen::Matrix<double,6,6>& h, double scale, double threshold) {
   Eigen::Matrix<double,6,6> d = Eigen::Matrix<double,6,6>::Identity();
   d.topLeftCorner<3,3>() /= std::max(1.0, scale);
@@ -294,14 +297,15 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
     uint64_t digest;
     size_t levels_done=0;
     MatchResult best;
+    bool local_fallback=false;
   };
   std::vector<Search> searches;
   using Work=std::pair<size_t,size_t>;
   std::deque<Work> queue;
   const size_t levels=source_pyramid.size();
-  auto add=[&](Cloud::ConstPtr cloud,int depth,int cached,int tile,int parent=-1) {
+  auto add=[&](Cloud::ConstPtr cloud,int depth,int cached,int tile,int parent=-1,bool local_fallback=false) {
     const uint64_t digest=(trace || plan.residual_cache) ? detail::ResidualFeatureCache::digest(*cloud) : 0;
-    searches.push_back({cloud,depth,cached,tile,digest,0,{}});
+    searches.push_back({cloud,depth,cached,tile,digest,0,{},local_fallback});
     if(trace) {
       pcl::PointXYZ low,high;
       pcl::getMinMax3D(*cloud,low,high);
@@ -342,7 +346,11 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
     detail::FeatureSet uncached;
     std::shared_ptr<const detail::FeatureSet> shared;
     const detail::FeatureSet* target_features;
-    if(searches[job].cached_index>=0 && map.feature_index_ && map.feature_index_->resolution==config_.kiss_resolution)
+    if(search.local_fallback) {
+      uncached=detail::localTargetFeatures(map.feature_index_->local_targets.front(),resolution,
+                                           config_.min_query_points,config_.descriptor_cache);
+      target_features=&uncached;
+    } else if(searches[job].cached_index>=0 && map.feature_index_ && map.feature_index_->resolution==config_.kiss_resolution)
       target_features=&map.feature_index_->tiles[searches[job].cached_index][level];
     else if(residual_cache && depth>0) {
       uint64_t physical=0;bool hit=false;
@@ -361,11 +369,9 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
       uncached=detail::extractFeatures(*tile,resolution,config_.min_query_points,config_.descriptor_cache);target_features=&uncached;
     }
     if(source_features.input_points<size_t(config_.min_query_points) || target_features->input_points<size_t(config_.min_query_points)) return "insufficient points";
-    // A new solver per tile avoids a stale valid solution after too few correspondences.
     kiss_matcher::KISSMatcherConfig matcher_config{float(resolution)};
     // Both the query and map tile have already been voxelized at this scale.
     matcher_config.use_voxel_sampling_=false;
-    kiss_matcher::KISSMatcher matcher(matcher_config);
     kiss_matcher::ROBINMatching matching(matcher_config.robin_noise_bound_,matcher_config.num_max_corr_,matcher_config.tuple_scale_);
     if(expired()) return "timeout";
     stage(job,level,"correspondences");
@@ -406,7 +412,7 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
     }
     if(expired()) return "timeout";
     stage(job,level,"coarse_solve");
-    matcher.resetSolver();
+    kiss_matcher::KISSMatcher matcher(matcher_config);
     const auto solution = matcher.solve(s,t);
     best_solver_inliers=std::max(best_solver_inliers,matcher.getNumFinalInliers());
     if (!solution.valid || matcher.getNumFinalInliers() < 3) return "invalid coarse solution";
@@ -444,23 +450,11 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
     if (std::acos(final_alignment) > config_.gravity_max_deg * kPi / 180.) return "gravity mismatch";
     ++gravity_candidates;
     stage(job,level,"deduplicate");
-    bool duplicate = false;
-    for (auto& existing : candidates) {
-      if ((existing.T_map_lidar.translation()-candidate.T_map_lidar.translation()).norm() <= config_.verify_translation &&
-          rotationDistance(existing.T_map_lidar.linear(),candidate.T_map_lidar.linear()) <= config_.verify_rotation_deg*kPi/180.) {
-        if (candidate.rmse < existing.rmse) existing = candidate;
-        if(trace) stage(job,level,"duplicate:"+std::to_string(&existing-candidates.data()));
-        duplicate = true;
-        break;
-      }
-    }
-    if (!duplicate) {
-      if(trace) stage(job,level,"new candidate:"+std::to_string(candidates.size()));
-      candidates.push_back(candidate);
-    }
+    const size_t previous_count=candidates.size();
+    const size_t index=retainGlobalCandidate(candidates,candidate,config_);
+    if(trace) stage(job,level,(index<previous_count ? "duplicate:" : "new candidate:")+std::to_string(index));
     auto& best=search.best;
-    if(!best.success || candidate.overlap>best.overlap ||
-       (candidate.overlap==best.overlap && candidate.rmse<best.rmse)) best=candidate;
+    if(!best.success || betterMatch(candidate,best)) best=candidate;
     return "accepted";
     };
     const auto reason=evaluate();
@@ -472,7 +466,7 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
       return timed_out();
     }
     ++search.levels_done;
-    if(round_robin && level==0 && depth==0) {
+    if(round_robin && level==0 && depth==0 && !search.local_fallback) {
       // Schedule supported blocks first, after the first pass over all tiles.
       if(queue.empty() || queue.front().second!=0) {
         for(bool supported:{true,false})
@@ -482,6 +476,15 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
     }
     if(search.levels_done<levels) continue;
     if(!search.best.success) {
+      if(depth==0 && !search.local_fallback && map.feature_index_->local_targets.size()==1) {
+        // The original grid has no seed. Retry in the map's intrinsic origin
+        // before declaring even a single distant, fully observed place absent.
+        if(trace) trace->work[job].residual="local-coordinate search enqueued";
+        const size_t child=searches.size();
+        add(tile,0,-1,search.tile,int(job),true);
+        for(size_t l=0;l<levels;++l) queue.emplace_back(child,l);
+        continue;
+      }
       if(trace) trace->work[job].residual="no footprint";
       if(round_robin) {
         const int parent_tile=search.tile;
@@ -550,12 +553,23 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
   return selectGlobalCandidate(std::move(candidates),config_);
 }
 
+size_t retainGlobalCandidate(std::vector<MatchResult>& candidates,const MatchResult& candidate,const Config& config) {
+  for (size_t i=0;i<candidates.size();++i) {
+    auto& existing=candidates[i];
+    if ((existing.T_map_lidar.translation()-candidate.T_map_lidar.translation()).norm() <= config.verify_translation &&
+        rotationDistance(existing.T_map_lidar.linear(),candidate.T_map_lidar.linear()) <= config.verify_rotation_deg*kPi/180.) {
+      if (betterMatch(candidate,existing)) existing=candidate;
+      return i;
+    }
+  }
+  candidates.push_back(candidate);
+  return candidates.size()-1;
+}
+
 MatchResult selectGlobalCandidate(std::vector<MatchResult> candidates,const Config& config_) {
   MatchResult failure;
   if(candidates.empty()) {failure.reason="no acceptable global candidate";return failure;}
-  std::sort(candidates.begin(),candidates.end(),[](const MatchResult& a,const MatchResult& b) {
-    return a.overlap > b.overlap || (a.overlap == b.overlap && a.rmse < b.rmse);
-  });
+  std::sort(candidates.begin(),candidates.end(),betterMatch);
   for (size_t i=1;i<candidates.size();++i)
     if (std::abs(candidates[0].overlap-candidates[i].overlap) < config_.ambiguity_overlap &&
         std::abs(candidates[0].rmse-candidates[i].rmse) < config_.ambiguity_rmse) {

@@ -1,0 +1,9 @@
+# PandarXT-32 on the handheld Phasma rig. The two bounded corner proposals
+# must be registered against the original IMU-frame clouds before admission.
+loop_closure:
+  btc_common_axes: true
+  dense_corner_proposals: true
+  dense_btc: true
+  btc_similarity: 0.60
+  btc_side_tolerance: 0.02
+  btc_track_seconds: 3.0

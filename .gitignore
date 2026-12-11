@@ -3,5 +3,7 @@
 /.deps/
 /.ros/
 /src/sa_livo/Log/
+/dataset/*
+!/dataset/ncd/
 __pycache__/
 *.pyc

@@ -3,6 +3,7 @@
   <arg name="direct_bag_path" default="" doc="Read this bag directly. Leave empty to subscribe to ROS topics." />
   <arg name="map_path" default="" doc="Set to a prior PCD for localization. Leave empty for mapping." />
   <arg name="loop_enabled" default="false" doc="Enable loop closure during mapping." />
+  <arg name="localization_img_rate_hz" default="0" doc="Use native camera timestamps; a positive value explicitly enables image subsampling." />
   <arg name="save_pcd" default="" doc="Override front-end PCD saving in mapping mode." />
   <arg name="seq_name" default="" doc="Override the sequence name used in front-end output files." />
   <arg name="output_dir" default="$(env HOME)/.ros/sa_livo/ncd/$(anon run)" />
@@ -29,6 +30,7 @@
   <include file="$(find sa_livo)/launch/localization.launch" if="$(eval arg('map_path') != '')">
     <arg name="sensor_params_file" value="$(arg sensor_params)" />
     <arg name="camera_params_file" value="$(arg camera_params)" />
+    <arg name="img_rate_hz" value="$(arg localization_img_rate_hz)" />
     <arg name="direct_bag_path" value="$(arg direct_bag_path)" />
     <arg name="map_path" value="$(arg map_path)" />
     <arg name="calibration_id" value="$(arg calibration_id)" />

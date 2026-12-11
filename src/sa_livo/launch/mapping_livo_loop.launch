@@ -4,6 +4,8 @@
   <arg name="direct_bag_path" default="" />
   <arg name="output_dir" />
   <arg name="loop_enabled" default="false" />
+  <arg name="loop_profile_file" default="" />
+  <arg name="img_rate_hz" default="" />
   <arg name="save_pcd" default="" />
   <arg name="seq_name" default="" />
   <arg name="calibration_id" default="default" />
@@ -12,10 +14,12 @@
   <arg name="use_sim_time" default="false" />
   <param name="use_sim_time" value="$(arg use_sim_time)" />
   <node pkg="sa_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true">
+    <rosparam command="load" file="$(find sa_livo)/config/btc_loop.yaml" />
     <rosparam command="load" file="$(arg params_file)" />
     <rosparam command="load" file="$(arg camera_params_file)" />
-    <rosparam command="load" file="$(find sa_livo)/config/btc_loop.yaml" />
+    <rosparam if="$(eval arg('loop_profile_file') != '')" command="load" file="$(arg loop_profile_file)" />
     <param name="common/img_en" value="1" />
+    <param if="$(eval arg('img_rate_hz') != '')" name="common/img_rate_hz" value="$(arg img_rate_hz)" type="double" />
     <param name="common/lidar_en" value="1" />
     <param name="imu/imu_en" value="true" />
     <param name="localization/enabled" value="false" />

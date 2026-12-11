@@ -75,7 +75,7 @@ def localize(run,m,selected):
     return 2 if failures else 0
 
 
-def capture(run,trial):
+def capture(run,trial,query='medium',prior=None,launch_command=None):
     import rosbag
     import rospy
     import rosgraph
@@ -86,9 +86,10 @@ def capture(run,trial):
     import evaluate_ncd as cli
     m=c.read_json(run/'manifest.json')
     request=c.read_json(trial/'request.json')
-    sequence=m['sequences']['medium']
+    sequence=m['sequences'][query]
     profile=m['profile']
-    cmd=cli.launch_args(profile['camera'],trial,prior=run/'on/optimized_map.pcd',sim=True)
+    cmd=launch_command or cli.launch_args(profile['camera'],trial,prior=prior or run/'on/optimized_map.pcd',
+                                         sim=True,tracking_image_rate_hz=m.get('tracking_image_rate_hz'))
     # Set up the observer before starting the node/player; its watchdog uses monotonic time.
     rospy.init_node('ncd_evidence',anonymous=True,disable_signals=True,disable_rostime=True)
     master=rosgraph.Master(rospy.get_name())
@@ -115,7 +116,7 @@ def capture(run,trial):
                 def callback(msg):
                     with lock:
                         try:
-                            if kind in ('lidar','imu'):
+                            if kind in ('lidar','imu','image'):
                                 _,sec,nsec=struct.unpack_from('<III',msg._buff)
                                 stamp=sec*c.NS+nsec
                                 state[kind]=stamp/c.NS
@@ -150,7 +151,8 @@ def capture(run,trial):
             topics={'clock':('/clock',Clock),'pose':('/localization/pose',PoseWithCovarianceStamped),
                     'status':('/localization/status',LocalizationStatus),
                     'progress':('/localization/progress',LocalizationProgress),
-                    'lidar':(profile['lidar'],rospy.AnyMsg),'imu':(profile['imu'],rospy.AnyMsg)}
+                    'lidar':(profile['lidar'],rospy.AnyMsg), 'imu':(profile['imu'],rospy.AnyMsg),
+                    'image':(profile['image'],rospy.AnyMsg)}
             try:
                 for k,(topic,typ) in topics.items():
                     handles.append(rospy.Subscriber(topic,typ,record(k,topic),queue_size=100,buff_size=2**24))
@@ -234,7 +236,7 @@ def score_attempt(path,m,alignment,truth,identity):
             elif k=='progress': progress.append(r)
             elif k=='pose': poses.append(r)
             elif k=='status': statuses.append(r)
-            elif k in ('lidar','imu'):
+            elif k in ('lidar','imu','image'):
                 info=input_range.setdefault(k,dict(count=0,first_ns=r['ns']))
                 info.update(count=info['count']+1,last_ns=r['ns'],last_arrival=r['wall'])
     reason=medium.clock_issue(params.get('/use_sim_time') is True and capture['sim_time'],
@@ -317,5 +319,8 @@ if __name__=='__main__':
     parser.add_argument('--worker',action='store_true',required=True)
     parser.add_argument('run',type=Path)
     parser.add_argument('trial',type=Path)
+    parser.add_argument('--query',choices=['easy','medium'],default='medium',
+                        help='manifest sequence to replay against the prior')
+    parser.add_argument('--prior',type=Path,help='prior map PCD (default: RUN/on/optimized_map.pcd)')
     a=parser.parse_args()
-    sys.exit(capture(a.run,a.trial))
+    sys.exit(capture(a.run.resolve(),a.trial.resolve(),a.query,a.prior.resolve() if a.prior else None))

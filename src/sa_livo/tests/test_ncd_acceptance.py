@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 import csv
 import json
 import subprocess
@@ -58,6 +59,14 @@ def tracking(epoch_break=False, gap=False, bad=False):
 
 
 class NcdAcceptance(unittest.TestCase):
+    def test_native_camera_rate_in_mapping_and_localization(self):
+        for profile in ('ncd', 'hilti_exp18'):
+            for prior in ('', '/tmp/unloaded-map.pcd'):
+                with self.subTest(profile=profile, prior=prior):
+                    params = cli.effective(['roslaunch', 'sa_livo', profile+'.launch',
+                                            'map_path:='+prior])
+                    self.assertEqual(params['/laserMapping/common/img_rate_hz'], 0.)
+
     def test_run_identity_and_camera(self):
         with tempfile.TemporaryDirectory() as td:
             d=Path(td)/'run'
@@ -96,10 +105,18 @@ class NcdAcceptance(unittest.TestCase):
     def test_poor_easy_holdout_blocks_medium_scoring(self):
         mapped=traj(positions())
         truth=traj([p if i<3 else pose(.6)@p for i,p in enumerate(positions())])
-        fit=common.align_easy(mapped,truth,300000000)
+        with patch.object(common,'fit_rigid',wraps=common.fit_rigid) as rigid_fit:
+            fit=common.align_easy(mapped,truth,300000000)
+            rigid_fit.assert_called_once()
         self.assertFalse(fit['usable'])
         self.assertAlmostEqual(fit['holdout_p95'][0],.6)
         self.assertIsNone(common.world_error(fit,truth,0,pose()))
+
+    def test_collinear_holdout_lacks_map_coverage(self):
+        poses=positions()[:3]+[pose(x) for x in (1,2,3)]
+        fit=common.align_easy(traj(poses),traj(poses),300000000)
+        self.assertFalse(fit['usable'])
+        self.assertIn('noncollinear',fit['reason'])
 
     def test_reference_gaps_and_missing_extrinsic(self):
         t=common.Trajectory([1000000000,1100000000,1500000000],[pose(),pose(1,0,90),pose(2)])

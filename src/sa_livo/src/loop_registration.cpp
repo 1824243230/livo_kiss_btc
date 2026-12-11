@@ -75,6 +75,11 @@ Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool sourc
 
 Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool source_complete,
     bool target_complete,const Pose& seed,const VerificationConfig& cfg,Pose& measured,int& attempts) {
+  return measureCloudEdge(source,target,source_complete,target_complete,seed,cfg,measured,attempts,true);
+}
+
+Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool source_complete,
+    bool target_complete,const Pose& seed,const VerificationConfig& cfg,Pose& measured,int& attempts,bool perturb_yaw) {
   attempts=0;
   Verification best;
   if(!source_complete || !target_complete) {best.reason="incomplete_cloud";return best;}
@@ -85,6 +90,7 @@ Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool sourc
   tree.setInputCloud(tp);
   best.reason="unobservable";
   for(double yaw:{0.,.05,-.05}) {
+    if(yaw!=0. && !perturb_yaw) break;
     ++attempts;
     Pose estimate=seed;
     estimate.linear()=Eigen::AngleAxisd(yaw,Eigen::Vector3d::UnitZ())*seed.linear();

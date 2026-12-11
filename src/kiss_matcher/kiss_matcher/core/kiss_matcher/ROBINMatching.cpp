@@ -16,6 +16,18 @@
 
 namespace kiss_matcher {
 
+namespace {
+std::vector<size_t> graphInliers(const Eigen::Matrix3Xd& source, const Eigen::Matrix3Xd& target,
+                                 float noise_bound, const std::string& mode) {
+  robin::InlierGraphStructure structure;
+  if (mode == "max_core") structure = robin::InlierGraphStructure::MAX_CORE;
+  else if (mode == "max_clique") structure = robin::InlierGraphStructure::MAX_CLIQUE;
+  else throw std::invalid_argument("unsupported ROBIN mode: " + mode);
+  std::unique_ptr<robin::IGraph> graph(robin::Make3dRegInvGraph(source, target, noise_bound));
+  return robin::FindInlierStructure(graph.get(), structure);
+}
+}  // namespace
+
 ROBINMatching::ROBINMatching(const float noise_bound,
                              const int num_max_corr,
                              const float tuple_scale) {
@@ -65,13 +77,18 @@ std::vector<std::pair<int,int>> ROBINMatching::establishWithIndexes(
 
   corres_cross_checked_.clear();
   corres_.clear();
+  num_init_corr_ = num_pruned_corr_ = 0;
+  rejection_time_ = 0.;
 
+  if (source_points.size() != source_features.size() || target_points.size() != target_features.size())
+    throw std::invalid_argument("one descriptor is required per keypoint");
   // Feature extraction may reject every point in a sparse/featureless tile.
   // FLANN's index builder accesses data[0], so no index can be built here.
   if (source_points.empty() || target_points.empty() ||
       source_features.empty() || target_features.empty()) return corres_;
+  if (source_features.front().size() != target_features.front().size())
+    throw std::invalid_argument("source and target descriptor dimensions differ");
 
-  Feature cloud_features;
   pointcloud_.emplace_back(source_points);
   pointcloud_.emplace_back(target_points);
 
@@ -86,16 +103,16 @@ std::vector<std::pair<int,int>> ROBINMatching::establishWithIndexes(
 
 void ROBINMatching::match(const std::string& robin_mode,float tuple_scale,bool use_ratio_test,
                           const DescriptorIndex* source,const DescriptorIndex* target) {
-  KDTree temporary_i(flann::KDTreeSingleIndexParams(15)), temporary_j(flann::KDTreeSingleIndexParams(15));
+  const int num_candidates = use_ratio_test ? 2 : 1;
+  if (nPti_ < num_candidates) return;
+  std::unique_ptr<DescriptorIndex> temporary_i, temporary_j;
   const auto* index_i = swapped_ ? target : source;
   const auto* index_j = swapped_ ? source : target;
-  if (!index_i) buildKDTree(features_[fi_], &temporary_i);
-  if (!index_j) buildKDTree(features_[fj_], &temporary_j);
-  const auto& feature_tree_i = index_i ? index_i->tree() : temporary_i;
-  const auto& feature_tree_j = index_j ? index_j->tree() : temporary_j;
+  if (!index_i) temporary_i = std::make_unique<DescriptorIndex>(features_[fi_]);
+  if (!index_j) temporary_j = std::make_unique<DescriptorIndex>(features_[fj_]);
+  const auto& feature_tree_i = index_i ? index_i->tree() : temporary_i->tree();
+  const auto& feature_tree_j = index_j ? index_j->tree() : temporary_j->tree();
 
-  // NOTE(hlim): `2` indicates that we save the two distances between the two closest descriptors.
-  int num_candidates = use_ratio_test ? 2 : 1;
   std::vector<std::array<int, 2>> corres_K(nPtj_, {0, 0});
   std::vector<std::array<int, 2>> corres_K2(nPti_, {0, 0});
   std::vector<std::array<float, 2>> dis_j(nPtj_, {0.0, 0.0});
@@ -113,8 +130,11 @@ void ROBINMatching::match(const std::string& robin_mode,float tuple_scale,bool u
 
   tbb::parallel_for(tbb::blocked_range<size_t>(0, nPtj_), [&](tbb::blocked_range<size_t> r) {
     for (size_t j = r.begin(); j < r.end(); ++j) {
-      searchKDTree(feature_tree_i, features_[fj_][j], corres_K[j], dis_j[j], num_candidates);
-      bool is_over_ratio = use_ratio_test ? dis_j[j][0] > thr_ratio_test_ * dis_j[j][1] : false;
+      const int found = searchKDTree(feature_tree_i, features_[fj_][j], corres_K[j], dis_j[j], num_candidates);
+      // A ratio requires two neighbours and a positive denominator. Two
+      // identical descriptors otherwise produce 0/0 and a spurious match.
+      if (found != num_candidates) continue;
+      bool is_over_ratio = use_ratio_test && (dis_j[j][1] <= 0.f || dis_j[j][0] > thr_ratio_test_ * dis_j[j][1]);
       if (dis_j[j][0] > sqr_thr_dist_ || is_over_ratio) {
         continue;
       }
@@ -130,11 +150,17 @@ void ROBINMatching::match(const std::string& robin_mode,float tuple_scale,bool u
   std::vector<uint8_t> seen(nPti_,0);
   for(int index:j_to_i_multi_flann)
     if(index>=0 && !seen[index]) {seen[index]=1;proposed.push_back(index);}
+  const int reverse_neighbors = use_ratio_test && nPtj_ > 1 ? 2 : 1;
   tbb::parallel_for(tbb::blocked_range<size_t>(0,proposed.size()),[&](const auto& range) {
     for(size_t k=range.begin();k<range.end();++k) {
       const auto i=proposed[k];
-      searchKDTree(feature_tree_j,features_[fi_][i],corres_K2[i],dis_i[i],1);
-      i_to_j_multi_flann[i]=corres_K2[i][0];
+      const int found = searchKDTree(feature_tree_j, features_[fi_][i], corres_K2[i],
+                                     dis_i[i], reverse_neighbors);
+      if (found != reverse_neighbors) continue;
+      // An exact tie also makes the reciprocal neighbour ambiguous when the
+      // repeated descriptor is on the smaller side of the two feature sets.
+      if (reverse_neighbors == 2 && dis_i[i][0] == dis_i[i][1]) continue;
+      i_to_j_multi_flann[i] = corres_K2[i][0];
     }
   });
 
@@ -184,7 +210,7 @@ void ROBINMatching::match(const std::string& robin_mode,float tuple_scale,bool u
   } else if (robin_mode == "max_core" || robin_mode == "max_clique") {
     applyOutlierPruning(corres_cross_checked_, corres_, robin_mode);
   } else {
-    std::invalid_argument("Wrong ROBIN mode has come.");
+    throw std::invalid_argument("unsupported ROBIN mode: " + robin_mode);
   }
   auto t_rejection_end = std::chrono::high_resolution_clock::now();
   rejection_time_ =
@@ -334,19 +360,7 @@ void ROBINMatching::applyOutlierPruning(const std::vector<std::pair<int, int>>& 
       tgt_robin.col(i) = pointcloud_[fj_][corres[i].second].cast<double>();
     }
 
-    auto* g = robin::Make3dRegInvGraph(src_robin, tgt_robin, noise_bound_);
-
-    const auto& filtered_indices = [&]() {
-      // NOTE(hlim): Just use max core mode.
-      // `max_clique` not only took more time but also showed slightly worse performance.
-      if (robin_mode == "max_core") {
-        return robin::FindInlierStructure(g, robin::InlierGraphStructure::MAX_CORE);
-      } else if (robin_mode == "max_clique") {
-        return robin::FindInlierStructure(g, robin::InlierGraphStructure::MAX_CLIQUE);
-      } else {
-        throw std::runtime_error("Something's wrong!");
-      }
-    }();
+    const auto filtered_indices = graphInliers(src_robin, tgt_robin, noise_bound_, robin_mode);
 
     for (size_t i = 0; i < filtered_indices.size(); ++i) {
       const auto& corres_pair = corres[filtered_indices[i]];
@@ -359,8 +373,6 @@ void ROBINMatching::applyOutlierPruning(const std::vector<std::pair<int, int>>& 
 
     num_init_corr_   = ncorr;
     num_pruned_corr_ = filtered_indices.size();
-  } else {
-    std::invalid_argument("Wrong tuple constraint has come.");
   }
 }
 
@@ -368,57 +380,29 @@ std::vector<size_t> ROBINMatching::applyOutlierPruning(
     const std::vector<Eigen::Vector3f>& src_matched,
     const std::vector<Eigen::Vector3f>& tgt_matched,
     const std::string& robin_mode) {
-  if (src_matched.size() != tgt_matched.size()) {
-    std::runtime_error("The size of `src_matched` and `tgt_matched` should be same.");
-  }
-  if (src_matched.size() < 2 || tgt_matched.size() < 2) {
-    std::runtime_error("Too few matched points are given.");
-  }
+  if (src_matched.size() != tgt_matched.size())
+    throw std::invalid_argument("matched source and target sizes differ");
+  num_init_corr_ = src_matched.size();
+  num_pruned_corr_ = 0;
+  if (src_matched.size() < 2) return {};
 
   Eigen::Matrix<double, 3, Eigen::Dynamic> src_robin(3, src_matched.size());
   Eigen::Matrix<double, 3, Eigen::Dynamic> tgt_robin(3, tgt_matched.size());
 
-  num_init_corr_ = src_matched.size();
 #pragma omp parallel for
   for (size_t i = 0; i < num_init_corr_; ++i) {
     src_robin.col(i) = src_matched[i].cast<double>();
     tgt_robin.col(i) = tgt_matched[i].cast<double>();
   }
 
-  auto* g = robin::Make3dRegInvGraph(src_robin, tgt_robin, noise_bound_);
-
-  const auto& filtered_indices = [&]() {
-    // NOTE(hlim): Just use max core mode.
-    // `max_clique` not only took more time but also showed slightly worse performance.
-    if (robin_mode == "max_core") {
-      return robin::FindInlierStructure(g, robin::InlierGraphStructure::MAX_CORE);
-    } else if (robin_mode == "max_clique") {
-      return robin::FindInlierStructure(g, robin::InlierGraphStructure::MAX_CLIQUE);
-    } else {
-      throw std::runtime_error("Something's wrong!");
-    }
-  }();
+  const auto filtered_indices = graphInliers(src_robin, tgt_robin, noise_bound_, robin_mode);
 
   num_pruned_corr_ = filtered_indices.size();
   return filtered_indices;
 }
 
 template <typename T>
-void ROBINMatching::buildKDTree(const std::vector<T>& data, ROBINMatching::KDTree* tree) {
-  int rows, dim;
-  rows = static_cast<int>(data.size());
-  dim  = static_cast<int>(data[0].size());
-  std::vector<float> dataset(rows * dim);
-  flann::Matrix<float> dataset_mat(&dataset[0], rows, dim);
-  for (int i = 0; i < rows; i++)
-    for (int j = 0; j < dim; j++) dataset[i * dim + j] = data[i][j];
-  KDTree temp_tree(dataset_mat, flann::KDTreeSingleIndexParams(15));
-  temp_tree.buildIndex();
-  *tree = temp_tree;
-}
-
-template <typename T>
-void ROBINMatching::searchKDTree(const KDTree& tree,
+int ROBINMatching::searchKDTree(const KDTree& tree,
                                  const T& input,
                                  std::array<int, 2>& indices,
                                  std::array<float, 2>& dists,
@@ -436,7 +420,7 @@ void ROBINMatching::searchKDTree(const KDTree& tree,
 
   auto flann_params = flann::SearchParams(128);
   flann_params.cores       = 1;
-  tree.knnSearch(query_mat, indices_mat, dists_mat, nn, flann_params);
+  return tree.knnSearch(query_mat, indices_mat, dists_mat, nn, flann_params);
 }
 
 template <typename T>

@@ -1,4 +1,11 @@
+localization:
+  # Build a local LiDAR/IMU query while walking, before a map-frame pose exists.
+  motion_query: true
+  # Search a modest-size map as one KISS target despite distant sparse returns.
+  whole_map_max_voxels: 250000
+
 common:
+  img_rate_hz: 0.0   # Native camera rate for mapping; localization can override this separately.
   img_topic: "/alphasense_driver_ros/cam0/compressed"
   lid_topic: "/os_cloud_node/points"
   imu_topic: "/alphasense_driver_ros/imu"
@@ -132,3 +139,14 @@ pcd_save:
   color_delay_frames: -1
   color_prev_mix: 0.0
   color_blur_sigma: 0.0
+
+# Ouster submaps from the Quad runs. BTC proposes places; dense LiDAR
+# measurements and agreement across distinct submaps authorize graph edges.
+loop_closure:
+  # The Quad revisit protocol defines a place by anchor separation as well as overlap.
+  max_anchor_distance_m: 8.0
+  btc_similarity: 0.60
+  btc_side_tolerance: 0.02
+  btc_track_seconds: 3.0
+  dense_btc: true
+  gravity_sigma_deg: 0.5

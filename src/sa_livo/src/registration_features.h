@@ -26,9 +26,14 @@ struct FeatureSet {
     return slot->index.get();
   }
 };
+struct LocalTarget {
+  Cloud::ConstPtr coarse;
+  Eigen::Vector3d origin;
+};
 struct MapFeatureIndex {
   double resolution=0;
   std::vector<std::array<FeatureSet,3>> tiles;
+  std::vector<LocalTarget> local_targets;
   RootPreparationTiming preparation;
 };
 inline Points cloudPoints(const Cloud& cloud) {
@@ -45,6 +50,11 @@ inline FeatureSet extractFeatures(const Cloud& cloud,double resolution,int minim
   extractor.setInputCloud(cloudPoints(sampled));
   extractor.ComputeFeature(features.keypoints,features.descriptors);
   if(cache && !features.descriptors.empty()) features.slot=std::make_shared<FeatureIndexSlot>();
+  return features;
+}
+inline FeatureSet localTargetFeatures(const LocalTarget& target,double resolution,int minimum,bool cache) {
+  auto features=extractFeatures(*target.coarse,resolution,minimum,cache);
+  for(auto& point:features.keypoints) point=(point.cast<double>()+target.origin).cast<float>();
   return features;
 }
 }

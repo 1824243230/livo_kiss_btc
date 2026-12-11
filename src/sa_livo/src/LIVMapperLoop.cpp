@@ -38,6 +38,7 @@ void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double el
   sa_loop::FrontendSnapshot snapshot;
   const auto& event=LidarMeasures.measures.back();
   snapshot.stamp=event.vio_time;
+  snapshot.gravity=_state.gravity;
   snapshot.header_ns=event.image_header_ns;
   snapshot.correction_ns=event.image_correction_ns;
   snapshot.pose.linear()=_state.rot_end;snapshot.pose.translation()=_state.pos_end;

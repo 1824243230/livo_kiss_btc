@@ -117,7 +117,98 @@ void eligible_btc_hypothesis_reaches_backend() {
   REQUIRE(ranked.size()==1);REQUIRE(ranked.front().target==0);
   REQUIRE(ranked.front().triangles.size()==9);
   REQUIRE(std::abs(ranked.front().transform.first.x()-10.)<1e-8);
+  // Extra nonmatching patches reduce the coarse fraction; real local
+  // support and distinct corners still provide a seed for independent ICP.
+  for(int i=0;i<8;++i) {
+    pcl::PointXYZINormal p{};p.x=100.f+i;p.normal_x=1.f;
+    btc.plane_cloud_vec_.back()->push_back(p);
+  }
+  REQUIRE(btc.RankedCandidates(query,6,nullptr,-1,2,true).empty());
+  const auto weak=btc.RankedCandidates(query,6,nullptr,-1,2,true,true);
+  REQUIRE(weak.size()==1 && weak.front().weak && weak.front().seed_method=="corner_consensus");
+  // A coplanar patch 20 m away along the wall has the same normal and residual.
+  for(auto& p:*btc.plane_cloud_vec_[0]) p.y+=20.f;
+  REQUIRE(btc.RankedCandidates(query,6).empty());
+  REQUIRE(btc.RankedCandidates(query,6,nullptr,-1,2,true,true).empty());
 }
+void btc_local_support_before_budget() {
+  ConfigSetting cfg;
+  cfg.skip_near_num_=0;
+  cfg.icp_threshold_=1.; // All three geometric seeds exercise the weak-candidate budget.
+  cfg.rough_dis_threshold_=.0001;
+  BtcDescManager btc(cfg);
+  std::vector<BTC> query;
+  for(int i=0;i<6;++i) {
+    BTC triangle;
+    triangle.frame_number_=3;
+    triangle.triangle_=Eigen::Vector3d(10+i,20+i,25+i);
+    triangle.binary_A_.occupy_array_={true};
+    triangle.binary_A_.summary_=1;
+    triangle.binary_B_=triangle.binary_C_=triangle.binary_A_;
+    triangle.binary_A_.location_={double(i),0.,0.};
+    triangle.binary_B_.location_={double(i),1.,0.};
+    triangle.binary_C_.location_={double(i),0.,1.};
+    triangle.center_=(triangle.binary_A_.location_+triangle.binary_B_.location_+triangle.binary_C_.location_)/3.;
+    query.push_back(triangle);
+    for(int historical=0;historical<3;++historical) {
+      triangle.frame_number_=historical;
+      btc.AddBtcDescs({triangle});
+    }
+  }
+  // The distant extensions of one/two patches agree with the entire wall.
+  // Target two actually observes six out of eight patches from the query.
+  for(int frame=0;frame<=3;++frame) {
+    Planes::Ptr planes(new Planes);
+    for(int i=0;i<(frame<2?frame+1:8);++i) {
+      pcl::PointXYZINormal patch{};
+      patch.y=10.f*i;
+      if(frame==2 && i>=6) patch.normal_y=1.f;
+      else patch.normal_x=1.f;
+      planes->push_back(patch);
+    }
+    btc.plane_cloud_vec_.push_back(planes);
+  }
+  auto verify=[&]() {
+    const auto candidates=btc.RankedCandidates(query,6,nullptr,-1,1,true,true);
+    REQUIRE(candidates.size()==1);
+    REQUIRE(candidates.front().target==2);
+    REQUIRE(std::abs(candidates.front().score-.75)<1e-8);
+  };
+  verify();
+  // Later generated frames must not replace the plane cloud belonging to this query.
+  btc.plane_cloud_vec_.emplace_back(new Planes);
+  verify();
+}
+
+void btc_half_open_voxels_and_retry() {
+  ConfigSetting cfg;
+  std::string file=std::string(ROOT_DIR)+"../btc_descriptor/config/config_indoor.yaml";
+  load_config_setting(file,cfg);
+  BtcDescManager btc(cfg);
+  auto cloud=Cloud::Ptr(new Cloud);
+  for(int x=0;x<3;++x) for(int y=0;y<4;++y) {
+    pcl::PointXYZI p{};p.x=-.5f+.01f*x;p.y=.01f*y;p.z=.1f;cloud->push_back(p);
+  }
+  auto sampled=*cloud;
+  down_sampling_voxel(sampled,.5);
+  REQUIRE(sampled.size()==1);
+  std::vector<BTC> descriptors;
+  auto oversized=Cloud::Ptr(new Cloud(*cloud));
+  // A projection grid wider than a representable image must leave frame zero available.
+  // These spaced points use a horizontal fallback plane with an in-band height.
+  oversized->clear();
+  for(int i=0;i<8;++i) {
+    pcl::PointXYZI p{};p.x=i==7?1.e9f:float(i);p.z=0;oversized->push_back(p);
+  }
+  bool rejected=false;
+  try {btc.GenerateBtcDescs(oversized,0,descriptors);}
+  catch(const std::invalid_argument&) {rejected=true;}
+  REQUIRE(rejected);
+  REQUIRE(btc.plane_cloud_vec_.empty() && btc.history_binary_list_.empty());
+  btc.GenerateBtcDescs(cloud,0,descriptors);
+  REQUIRE(btc.plane_cloud_vec_.size()==1 && btc.plane_cloud_vec_[0]->size()==1);
+}
+
 void consensus_refit_uses_distinct_corners() {
   BtcCandidate seed;
   BTC a{}, b{};
@@ -129,6 +220,17 @@ void consensus_refit_uses_distinct_corners() {
   REQUIRE(seed.distinct_corners==3);
   REQUIRE((seed.transform.first-Eigen::Vector3d(.2,0,0)).norm()<1e-9);
   REQUIRE((seed.transform.second-Eigen::Matrix3d::Identity()).norm()<1e-9);
+  // An isolated bad corner biases the preliminary robust fit. It lies
+  // outside the final consensus and must not bias the returned transform.
+  auto contaminated=seed;
+  BTC extra=a,observed=b;
+  for(auto* p:{&extra.binary_A_,&extra.binary_B_,&extra.binary_C_}) p->location_.z()+=1.;
+  for(auto* p:{&observed.binary_A_,&observed.binary_B_,&observed.binary_C_}) p->location_.z()+=1.;
+  observed.binary_C_.location_.x()+=1.5;
+  contaminated.triangles.emplace_back(extra,observed);
+  REQUIRE(refitConsensus(contaminated));
+  REQUIRE(contaminated.transform.first.isApprox(Eigen::Vector3d(.2,0,0),1e-8));
+  REQUIRE(contaminated.transform.second.isApprox(Eigen::Matrix3d::Identity(),1e-8));
   const auto good=seed;
   auto previous=seed.transform;
   b.binary_C_.location_.x()+=1;
@@ -194,8 +296,24 @@ void nearest_registration_requires_cloud_evidence() {
     pt.getVector3fMap()=(truth.inverse()*p).cast<float>();source.push_back(pt);
   }
   Pose seed=truth;seed.translation()+=Eigen::Vector3d(.08,-.04,.04);
+  // The descriptor sees too few sparse patches for its ICP. Its nondegenerate
+  // corner consensus still seeds an independently observable dense alignment.
+  ConfigSetting config;
+  BtcDescManager btc(config);
+  btc.plane_cloud_vec_={Planes::Ptr(new Planes),Planes::Ptr(new Planes)};
+  BtcCandidate candidate;
+  candidate.transform={seed.translation(),seed.linear()};
+  candidate.target=0;
+  REQUIRE(!btc.PrepareDenseSeed(1,candidate));
+  candidate.seed_method="corner_consensus";
+  REQUIRE(btc.PrepareDenseSeed(1,candidate));
+  REQUIRE(candidate.seed_method=="corner_consensus_dense_fallback");
+  Pose initial=Pose::Identity();
+  initial.linear()=candidate.transform.second;initial.translation()=candidate.transform.first;
   Pose fit=seed;
-  REQUIRE(measureCloudEdge(source,target,true,true,seed,{},fit).accepted);
+  int attempts=0;
+  REQUIRE(measureCloudEdge(source,target,true,true,initial,{},fit,attempts,false).accepted);
+  REQUIRE(attempts==1);
   REQUIRE(poseClose(fit,truth,.035,.025));
   REQUIRE(!measureCloudEdge(source,target,false,true,seed,{},fit).accepted);
   REQUIRE(!measureCloudEdge(source,target,true,false,seed,{},fit).accepted);
@@ -247,6 +365,27 @@ void geometry() {
   VerificationConfig cfg;
   const auto result=verifyRegistration(source,target,sp,tp,truth,cfg);
   REQUIRE(result.accepted);REQUIRE(result.rmse<1e-5);REQUIRE(result.information.allFinite());
+  const Eigen::Matrix3d target_axes=Eigen::AngleAxisd(.7,Eigen::Vector3d::UnitX()).toRotationMatrix();
+  const Eigen::Matrix3d source_axes=Eigen::AngleAxisd(-.4,Eigen::Vector3d::UnitY()).toRotationMatrix();
+  Pose descriptor=Pose::Identity();
+  descriptor.linear()=target_axes*truth.linear()*source_axes.transpose();
+  descriptor.translation()=target_axes*truth.translation();
+  const auto restored=descriptorToAnchorMeasurement(descriptor,target_axes,source_axes);
+  REQUIRE(restored.matrix().isApprox(truth.matrix(),1e-12));
+  // These two views share the entire scene. A profile may still require
+  // the sensor anchors to describe the same local place.
+  const double separation=truth.translation().norm();
+  for(double limit:{0.,separation,separation*.5}) {
+    auto local=result;
+    local.checkAnchorDistance(separation,limit);
+    REQUIRE(local.accepted==(limit==0. || limit==separation));
+    if(!local.accepted) {
+      REQUIRE(local.reason=="anchor_distance");
+      LoopSelection selection;
+      REQUIRE(!selection.consider(LoopSource::Btc,0,local.accepted,true));
+      REQUIRE(selection.consider(LoopSource::Btc,1,true,true));
+    }
+  }
   REQUIRE(result.information.isApprox(result.information.transpose(),1e-9));
   REQUIRE(!verifyRegistration(source,target,sp,tp,truth.inverse(),cfg).accepted);
   REQUIRE(!verifyRegistration(source,target,sp,tp,translated(20),cfg).accepted);
@@ -254,6 +393,17 @@ void geometry() {
   for(size_t i=0;i<400;++i){plane_cloud.push_back(target[i]);planes.push_back(tp[i]);}
   const auto flat=verifyRegistration(plane_cloud,plane_cloud,planes,planes,Pose::Identity(),cfg);
   REQUIRE(!flat.accepted);REQUIRE(flat.reason=="unobservable");
+  Matrix6 ca=.04*Matrix6::Identity(),cb=.02*Matrix6::Identity();
+  ca(2,4)=ca(4,2)=.03; // Correlated world yaw and y position at the first endpoint.
+  const auto info=odometryInformation(translated(0.),translated(3.),ca,cb);
+  REQUIRE(std::abs(info(3,3)-1./.06)<1e-10);
+  REQUIRE(std::abs(info(4,4)-1./(.06+9.*.04+6.*.03))<1e-10);
+  REQUIRE(std::abs(info(5,5)-1./(.06+9.*.04))<1e-10);
+  const Pose world=fixture::truth();
+  Matrix6 axes=Matrix6::Zero();
+  axes.topLeftCorner<3,3>()=axes.bottomRightCorner<3,3>()=world.linear();
+  REQUIRE(odometryInformation(world,world*translated(3.),axes*ca*axes.transpose(),
+                              axes*cb*axes.transpose()).isApprox(info,1e-10));
   REQUIRE(consistentOdometry(translated(0),translated(.4),Matrix6::Identity(),Matrix6::Identity(),Pose::Identity()));
   REQUIRE(!consistentOdometry(translated(0),translated(30),Matrix6::Identity(),Matrix6::Identity(),Pose::Identity()));
   REQUIRE(consistentOdometry(translated(0),translated(30),100.*Matrix6::Identity(),100.*Matrix6::Identity(),Pose::Identity()));
@@ -300,6 +450,19 @@ void pgo() {
   graph.edges.back().information(0,0)=std::numeric_limits<double>::quiet_NaN();
   REQUIRE(!graph.optimize());
   for(size_t i=0;i<graph.nodes.size();++i) REQUIRE(graph.nodes[i].optimized.matrix().isApprox(optimized[i].optimized.matrix(),1e-12));
+  // A nonvertical map frame is valid. Constrain tilt in this frame, leaving
+  // the rotation about the actual gravity direction free to follow the edge.
+  PoseGraph inertial;
+  const Eigen::Vector3d gravity_direction=Eigen::Vector3d::UnitX();
+  inertial.nodes={{0.,Pose::Identity(),Pose::Identity()},{1.,Pose::Identity(),Pose::Identity()}};
+  Pose measurement=Pose::Identity();
+  measurement.linear()=(Eigen::AngleAxisd(.12,Eigen::Vector3d::UnitX())*
+                        Eigen::AngleAxisd(.08,Eigen::Vector3d::UnitY())).toRotationMatrix();
+  inertial.edges.push_back({0,1,measurement,Matrix6::Identity()*100,false});
+  REQUIRE(inertial.optimize(gravity_direction,.001));
+  const auto rotation=inertial.nodes[1].optimized.linear();
+  REQUIRE((rotation*gravity_direction-gravity_direction).norm()<.001);
+  REQUIRE(std::abs(rotation(2,1)-std::sin(.12))<.002);
   const auto out=fixture::output("pgo");std::ofstream log(out/"poses.tum");
   for(const auto& node:graph.nodes)writePose(log,node.stamp,node.optimized);
 }
@@ -364,6 +527,88 @@ void positive() {
   REQUIRE(loopCount(out)>=2);REQUIRE(wrongLoops(out,std::vector<Pose>(4,Pose::Identity()))==0);
   const auto rows=csv(out/"submaps.csv");REQUIRE(rows.size()==4);
   REQUIRE(std::abs(std::stod(rows.back()[5]))<std::abs(std::stod(rows.back()[2])));
+}
+LoopConfig realtimeConfig(const std::string& name) {
+  LoopConfig cfg;
+  cfg.enabled=true;
+  cfg.queue_limit=1;
+  cfg.submap_distance=100.;
+  cfg.output_dir=fixture::output(name).string();
+  cfg.btc_config=std::string(ROOT_DIR)+"../btc_descriptor/config/config_indoor.yaml";
+  return cfg;
+}
+void realtime_submap_queue_preserves_all_frames() {
+  const auto cfg=realtimeConfig("realtime_submap_queue");
+  const std::filesystem::path out(cfg.output_dir);
+  ros::NodeHandle node;
+  Cloud::Ptr cloud(new Cloud);
+  pcl::PointXYZI point{};point.intensity=7.;
+  for(int i=0;i<128;++i) cloud->push_back(point);
+  constexpr int count=257, frames_per_submap=33;
+  {
+    LoopClosureBackend backend(cfg,node);
+    for(int i=0;i<count;++i) {
+      FrontendSnapshot frame;
+      frame.stamp=1.+i/32.;
+      frame.pose=translated(i*.5);
+      frame.cloud=cloud;
+      backend.submit(frame);
+    }
+    backend.finish();
+    backend.finish();
+  }
+  const auto anchors=csv(out/"submaps.csv");
+  REQUIRE(anchors.size()==(count+frames_per_submap-1)/frames_per_submap);
+  for(size_t i=0;i<anchors.size();++i) {
+    REQUIRE(anchors[i].back()=="1");
+    const int first=int(i)*frames_per_submap;
+    REQUIRE(std::stod(anchors[i][1])==1.+first/32.);
+    Cloud points;
+    REQUIRE(pcl::io::loadPCDFile((out/"submaps"/(std::to_string(i)+".pcd")).string(),points)==0);
+    REQUIRE(points.size()==size_t(std::min(frames_per_submap,count-first)));
+    for(size_t k=0;k<points.size();++k) REQUIRE(std::abs(points[k].x-.5*k)<1e-5);
+  }
+  for(const auto* name:{"online_trajectory.tum","optimized_trajectory.tum"}) {
+    std::ifstream input(out/name);
+    std::string row;int i=0;
+    while(std::getline(input,row)) {
+      std::istringstream fields(row);double timestamp;
+      REQUIRE(fields>>timestamp);
+      REQUIRE(timestamp==1.+i/32.);++i;
+    }
+    REQUIRE(i==count);
+  }
+  std::ifstream input(out/"backend_summary.json");
+  std::string summary;std::getline(input,summary);
+  REQUIRE(summary.find("\"skipped_frames\":0")!=std::string::npos);
+  REQUIRE(summary.find("\"queue_unit\":\"submaps\"")!=std::string::npos);
+  REQUIRE(summary.find("\"max_queue\":1,")!=std::string::npos);
+}
+void realtime_submap_queue_propagates_failure() {
+  ros::NodeHandle node;
+  for(bool file_failure:{false,true}) {
+    const auto cfg=realtimeConfig(file_failure?"failed_submap_file":"failed_frame_order");
+    LoopClosureBackend backend(cfg,node);
+    if(file_failure) {
+      // Make the first cloud's output path unwritable even when run as root.
+      REQUIRE(std::filesystem::create_directory(std::filesystem::path(cfg.output_dir)/"submaps/0.pcd"));
+    }
+    FrontendSnapshot frame;
+    Cloud::Ptr cloud(new Cloud);cloud->push_back(pcl::PointXYZI{});frame.cloud=cloud;
+    bool failed=false;
+    try {
+      for(int i=0;i<12;++i) {
+        frame.stamp=file_failure?1.+i:1.;
+        backend.submit(frame);
+      }
+      backend.finish();
+    } catch(const std::exception&) {failed=true;}
+    REQUIRE(failed);
+    bool finish_failed=false;
+    try {backend.finish();} catch(const std::exception&) {finish_failed=true;}
+    REQUIRE(finish_failed);
+    REQUIRE(!std::filesystem::exists(std::filesystem::path(cfg.output_dir)/"backend_summary.json"));
+  }
 }
 void partial_cloud_is_excluded_by_both_sources() {
   const auto cloud=scene("btc_observable");
@@ -442,6 +687,8 @@ int main(int argc,char** argv) {
   ros::init(argc,argv,"loop_pipeline_test",ros::init_options::AnonymousName);
   return test_support::run(argc,argv,{
     {"btc_bucket_matches_oracle",btc_bucket_matches_oracle},
+    {"btc_local_support_before_budget",btc_local_support_before_budget},
+    {"btc_half_open_voxels_and_retry",btc_half_open_voxels_and_retry},
     {"eligible_btc_hypothesis_reaches_backend",eligible_btc_hypothesis_reaches_backend},
     {"consensus_refit_uses_distinct_corners",consensus_refit_uses_distinct_corners},
     {"fallback_after_geometric_rejection",fallback_after_geometric_rejection},
@@ -451,6 +698,8 @@ int main(int argc,char** argv) {
     {"GeometryDirectionAndDegeneracy",geometry}, {"RealPgoCommitAndRollback",pgo},
     {"RawStateAndCorrectedOutput",rawAndCorrected}, {"TemporalExclusionAndConsistency",temporal},
     {"ObservableCorrectLoop",positive}, {"RepeatedRoomsFalseLoop",repeatedRooms},
+    {"realtime_submap_queue_preserves_all_frames",realtime_submap_queue_preserves_all_frames},
+    {"realtime_submap_queue_propagates_failure",realtime_submap_queue_propagates_failure},
     {"partial_cloud_is_excluded_by_both_sources",partial_cloud_is_excluded_by_both_sources},
     {"SparseObservableLoop",sparsePositive},
     {"BackendOptimizationFailureRollback",rollbackBackend}, {"LoopCheckersDetectWrongResults",checkers}

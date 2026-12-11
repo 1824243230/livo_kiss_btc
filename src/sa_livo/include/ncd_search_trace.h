@@ -25,6 +25,7 @@ inline ResidualCoverage residualCoverage(size_t remaining,size_t removed,size_t 
   return removed>=min_inliers?ResidualCoverage::Search:ResidualCoverage::Unresolved;
 }
 MatchResult selectGlobalCandidate(std::vector<MatchResult> candidates,const Config& config);
+size_t retainGlobalCandidate(std::vector<MatchResult>& candidates,const MatchResult& candidate,const Config& config);
 // Voxelization cannot increase the raw target point count at any pose. Below
 // this bound the mandatory KISS input gate has no seed for full-map GICP.
 inline bool provenInsufficientTarget(size_t raw,size_t required) { return raw<required; }

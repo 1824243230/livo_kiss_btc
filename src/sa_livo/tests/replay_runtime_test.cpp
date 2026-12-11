@@ -45,6 +45,40 @@ void compressedCamShift() {
     REQUIRE(mapper->lid_header_time_buffer.front()==lidar);
   }
 }
+void cameraBeforeFirstScan() {
+  for (bool serialized : {false, true}) {
+    auto mapper = makeTestMapper();
+    mapper->img_en = 1;
+    mapper->lidar_en = 1;
+    mapper->slam_mode_ = LIVO;
+    mapper->img_buffer_max = 2;
+    if (serialized) mapper->direct_bag_path_ = "test.bag";
+    auto& measures = mapper->LidarMeasures;
+
+    // Two early images and one valid exposure arrive before the first LiDAR
+    // callback. Only the oldest image exceeds the bounded startup buffer.
+    mapper->img_cbk(image(9.8));
+    mapper->img_cbk(image(9.9));
+    auto compressed = boost::make_shared<sensor_msgs::CompressedImage>();
+    compressed->header.stamp.fromSec(10.05);
+    compressed->format = "jpeg";
+    REQUIRE(cv::imencode(".jpg", cv::Mat(64,64,CV_8UC3,cv::Scalar(80,80,80)), compressed->data));
+    mapper->img_compressed_cbk(compressed);
+    mapper->img_cbk(image(10.05));  // A duplicate still fails the monotonicity check.
+    REQUIRE(mapper->primary_images_queued_ == 3 && mapper->camera_queue_evictions_ == 1);
+    REQUIRE(mapper->img_time_buffer.size() == 2);
+    REQUIRE(!mapper->sync_packages(measures));
+
+    inputs(*mapper);
+    REQUIRE(!mapper->sync_packages(measures));  // 9.9 precedes the first scan at 10.
+    REQUIRE(mapper->img_time_buffer.size() == 1);
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg == LIO);
+    REQUIRE(measures.measures.back().image_header_ns == compressed->header.stamp.toNSec());
+    measures.last_lio_update_time = measures.measures.back().lio_time;
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg == VIO);
+    REQUIRE(measures.measures.back().vio_time == 10.05);
+  }
+}
 void pinImage() {
   auto mapper=makeTestMapper();inputs(*mapper);mapper->img_cbk(image(10.05,50));
   auto& measures=mapper->LidarMeasures;
@@ -72,6 +106,91 @@ void futureReserve() {
   REQUIRE(mapper->LidarMeasures.pcl_proc_cur->points.capacity()<=64);
   REQUIRE(mapper->LidarMeasures.pcl_proc_next->points.capacity()<=64);
   REQUIRE(mapper->lid_raw_data_buffer.size()==49);
+}
+void organizedScanAcrossCameras() {
+  auto mapper=makeTestMapper();
+  inputs(*mapper,1);
+  auto scan=mapper->lid_raw_data_buffer.front();
+  scan->clear();
+  // Native organized order, every third return retained before any sorting.
+  // The final retained point is early in its ring, well before the true scan end.
+  for(int i=0;i<128*1024;i+=3) {
+    PointType point{};
+    point.x=1.;point.intensity=i;
+    point.curvature=((i%1024+2)%1024)*1000.f/8192.f;
+    scan->push_back(point);
+  }
+  mapper->accuracy_trace_=true;
+  auto& measures=mapper->LidarMeasures;
+  double previous=10.;
+  for(double cut:{10.03125,10.0625,10.09375,10.109375,10.15625}) {
+    if(cut>10.125) {
+      mapper->lid_header_time_buffer.push_back(10.25);
+      mapper->lid_raw_data_buffer.push_back(scan);
+    }
+    mapper->img_cbk(image(cut));
+    REQUIRE(mapper->sync_packages(measures));
+    REQUIRE(measures.lio_vio_flg==LIO);
+    size_t consumed=0,remaining=0;
+    for(size_t i=0;i<scan->size();++i) {
+      const double stamp=10.+(*scan)[i].curvature/1000.;
+      if(stamp>=previous && stamp<cut) {
+        REQUIRE(consumed<measures.pcl_proc_cur->size());
+        const auto& point=(*measures.pcl_proc_cur)[consumed++];
+        REQUIRE(point.intensity==(*scan)[i].intensity);
+        REQUIRE(std::abs(point.curvature-(stamp-previous)*1000.)<1e-5);
+      } else if(stamp>=cut) {
+        REQUIRE(remaining<mapper->accuracy_pending_points_.size());
+        const auto& id=mapper->accuracy_pending_points_[remaining++];
+        REQUIRE(id.first==10000000000ULL && id.second==i);
+      }
+    }
+    REQUIRE(consumed==measures.pcl_proc_cur->size());
+    REQUIRE(remaining==measures.pcl_proc_next->size());
+    REQUIRE(mapper->lid_raw_data_buffer.size()==size_t(cut>10.125));
+    measures.last_lio_update_time=cut;
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==VIO);
+    previous=cut;
+  }
+}
+
+void deskewUsesSampleInterval() {
+  const double d=1./64.;
+  auto sample=[d](int i) {
+    auto msg=boost::make_shared<sensor_msgs::Imu>();
+    msg->header.stamp.fromSec(10.+i*d);
+    msg->angular_velocity.z=2.*i;
+    msg->linear_acceleration.z=G_m_s2+2.*i;
+    return msg;
+  };
+  for(const auto& times:std::vector<std::vector<double>>{{1.5*d,0,d,.5*d,2*d,.5*d},{1.5*d}}) {
+    ImuProcess imu;
+    StatesGroup state;
+    state.gravity.z()=-G_m_s2;
+    imu.resetForRelocalization(10.,sample(0),state,V3D(0.,0.,G_m_s2));
+    LidarMeasureGroup event;
+    event.lio_vio_flg=LIO; event.last_lio_update_time=10.;
+    MeasureGroup measure;
+    measure.lio_time=10.+2*d;measure.imu={sample(1),sample(2)};
+    event.measures.push_back(measure);
+    for(size_t i=0;i<times.size();++i) {
+      PointType p{};p.x=1.;p.intensity=i;p.curvature=times[i]*1000.;
+      event.pcl_proc_cur->push_back(p);
+    }
+    PointCloudXYZI::Ptr out(new PointCloudXYZI);
+    REQUIRE(imu.Process2(event,state,out)==ImuProcess::Result::Propagated);
+    REQUIRE(out->size()==times.size());
+    float previous=-1.f;
+    for(const auto& point:*out) {
+      const double t=times.at(size_t(point.intensity));
+      REQUIRE(point.curvature>=previous);
+      previous=point.curvature;
+      const double angle=t<=d ? t : d+3.*(t-d);
+      const double z=t<=d ? .5*t*t : .5*d*d+d*(t-d)+1.5*(t-d)*(t-d);
+      const Eigen::Vector3d expected(std::cos(angle-4.*d),std::sin(angle-4.*d),z-3.*d*d);
+      REQUIRE((point.getVector3fMap().cast<double>()-expected).norm()<2e-6);
+    }
+  }
 }
 void cameraGap() {
   auto mapper=makeTestMapper();inputs(*mapper,25);mapper->img_cbk(image(12.));
@@ -186,7 +305,8 @@ void featureOverlay() {
 int main(int argc,char** argv) {
   ros::init(argc,argv,"replay_runtime_test",ros::init_options::AnonymousName);
   return test_support::run(argc,argv,{{"CompressedCamShift",compressedCamShift},{"PinnedImageAcrossCallbacks",pinImage},{"PendingVioAtEof",pendingAtEof},
-    {"ReserveOnlyConsumedScans",futureReserve},{"CameraGapUsesBoundedLioEvents",cameraGap},
+    {"CameraBeforeFirstScan",cameraBeforeFirstScan},{"ReserveOnlyConsumedScans",futureReserve},{"CameraGapUsesBoundedLioEvents",cameraGap},
+    {"OrganizedScanAcrossCameras",organizedScanAcrossCameras},{"DeskewUsesSampleInterval",deskewUsesSampleInterval},
     {"CarrySurvivesLivoLioTransitions",carryAcrossGap},{"MappingQueueHasFiniteLimit",queueLimit},
     {"ImuQueueHasFiniteLimit",imuLimit},{"SparseVoxelExtentPreservesResolution",sparseVoxelExtent},
     {"FeatureOverlayKeepsColorImageRaw",featureOverlay}});

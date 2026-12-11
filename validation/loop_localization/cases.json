@@ -1,0 +1,336 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "id": "EachCriticalSignalAlone",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "LowVisualHealthyLio",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "InvalidStateOrRollback",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "QualityRecoveryNeedsFramesAndDuration",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "DuplicateStampCriticalRevokesValidity",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "TransientFailureRecovery",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "RecoveryBadFrame",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "CrossedResidualThresholds",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "ObservationTimers",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "tracking_quality_test"
+    },
+    {
+      "id": "FusionOkSolveFailed",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "estimation_result_test"
+    },
+    {
+      "id": "SuccessThenNoUpdateAndReset",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "estimation_result_test"
+    },
+    {
+      "id": "LegacyUpdateFailure",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "estimation_result_test"
+    },
+    {
+      "id": "FiniteIterationLimit",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "estimation_result_test"
+    },
+    {
+      "id": "LaterIterationFailure",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "estimation_result_test"
+    },
+    {
+      "id": "HealthyLegacyUpdate",
+      "level": "unit",
+      "implementation": "real",
+      "binary": "estimation_result_test"
+    },
+    {
+      "id": "InconsistentAnchorEstimates",
+      "level": "unit",
+      "implementation": "injected_matcher",
+      "binary": "relocalization_lifecycle_test"
+    },
+    {
+      "id": "MovingQueryIndependentRecovery",
+      "level": "unit",
+      "implementation": "injected_matcher",
+      "binary": "relocalization_lifecycle_test"
+    },
+    {
+      "id": "UnconfirmedRecoveriesConsumeAttempts",
+      "level": "unit",
+      "implementation": "injected_matcher",
+      "binary": "relocalization_lifecycle_test"
+    },
+    {
+      "id": "StaleGenerationDiscarded",
+      "level": "unit",
+      "implementation": "injected_matcher",
+      "binary": "relocalization_lifecycle_test"
+    },
+    {
+      "id": "TimeoutCancelAndLateCompletion",
+      "level": "unit",
+      "implementation": "injected_matcher",
+      "binary": "relocalization_lifecycle_test"
+    },
+    {
+      "id": "RecoveryNeedsFramesAndDuration",
+      "level": "unit",
+      "implementation": "injected_matcher",
+      "binary": "relocalization_lifecycle_test"
+    },
+    {
+      "id": "ImuInputAdmission",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "ImuAtomicCommit",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "ImuPositiveContinuity",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "ImuBrokenSegment",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "ProtectedOutputs",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "InvalidateGeneration",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "RecoverFreshGeneration",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "PublishInvalidationRace",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "ProducerEvidence",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "RecoveryBlocksPose",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "CriticalQualityBlocksEveryPoseOutput",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "ProcessedProgressPublished",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "localization_runtime_test"
+    },
+    {
+      "id": "GeometryDirectionAndDegeneracy",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "RealPgoCommitAndRollback",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "RawStateAndCorrectedOutput",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "TemporalExclusionAndConsistency",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "ObservableCorrectLoop",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "RepeatedRoomsFalseLoop",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "SparseObservableLoop",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "BackendOptimizationFailureRollback",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "LoopCheckersDetectWrongResults",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "loop_pipeline_test"
+    },
+    {
+      "id": "KnownPoseRealRecovery",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "relocalization_pipeline_test"
+    },
+    {
+      "id": "AmbiguousAndUnobservableRejected",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "relocalization_pipeline_test"
+    },
+    {
+      "id": "FreshVerificationScans",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "relocalization_pipeline_test"
+    },
+    {
+      "id": "ExtrinsicRecoveryAndFixedMap",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "relocalization_pipeline_test"
+    },
+    {
+      "id": "MetadataRejection",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "relocalization_pipeline_test"
+    },
+    {
+      "id": "RelocalizationCheckersDetectWrongResults",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "relocalization_pipeline_test"
+    },
+    {
+      "id": "SparseKnownPoseRecovery",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "relocalization_pipeline_test"
+    },
+    {
+      "id": "DelayedTrackingAndActualStall",
+      "level": "integration",
+      "implementation": "real",
+      "binary": "relocalization_pipeline_test"
+    },
+    {
+      "id": "ExportToLocalizationReplay",
+      "level": "replay",
+      "implementation": "real",
+      "binary": "fastlivo_mapping"
+    },
+    {
+      "id": "RepeatedStructureReplay",
+      "level": "replay",
+      "implementation": "real",
+      "binary": "fastlivo_mapping"
+    },
+    {
+      "id": "CorridorReplay",
+      "level": "replay",
+      "implementation": "real",
+      "binary": "fastlivo_mapping"
+    },
+    {
+      "id": "HealthyLowLightReplay",
+      "level": "replay",
+      "implementation": "real",
+      "binary": "fastlivo_mapping"
+    },
+    {
+      "id": "ClockResetReplay",
+      "level": "replay",
+      "implementation": "real",
+      "binary": "fastlivo_mapping"
+    }
+  ],
+  "scenarios": {}
+}

@@ -28,10 +28,13 @@ def sensor_env():
     return env
 
 
-def launch_args(cam,path,bag=None,loop=False,prior=None,sim=False):
-    return ['roslaunch','sa_livo','ncd.launch','camera:='+cam,'output_dir:='+str(path),
+def launch_args(cam,path,bag=None,loop=False,prior=None,sim=False,tracking_image_rate_hz=None):
+    args = ['roslaunch','sa_livo','ncd.launch','camera:='+cam,'output_dir:='+str(path),
             'loop_enabled:='+str(loop).lower(),'map_path:='+str(prior or ''),
             'direct_bag_path:='+str(bag or ''),'use_sim_time:='+str(sim).lower()]
+    if tracking_image_rate_hz is not None:
+        args.append('localization_img_rate_hz:='+str(tracking_image_rate_hz))
+    return args
 
 
 def effective(args):

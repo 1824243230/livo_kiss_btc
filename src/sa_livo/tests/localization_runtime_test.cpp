@@ -136,6 +136,7 @@ void processedProgress() {
 }
 void outputGates(bool test_bad_payload = false) {
   auto mapper=makeTestMapper();enableLocalization(*mapper);
+  ScopedTestClock clock;
   mapper->world_frame_=mapper->path.header.frame_id="map";
   mapper->geoQuat.w=1.;mapper->imu_prop_timer.stop();mapper->imu_prop_enable=true;
   mapper->localization_pose_pub_=mapper->nh.advertise<geometry_msgs::PoseWithCovarianceStamped>("/test/pose",10);
@@ -160,9 +161,12 @@ void outputGates(bool test_bad_payload = false) {
         ros::WallTime::now()<deadline) spinFor(.02);
   REQUIRE(a.getNumPublishers()>0 && b.getNumPublishers()>0 && c.getNumPublishers()>0 &&
           d.getNumPublishers()>0 && e.getNumPublishers()>0 && f.getNumPublishers()>0 && s.getNumPublishers()>0);
-  auto publish=[&](bool expect) {
+  auto publish=[&](bool expect,double delay=.02) {
     auto before=count;const int before_status=statuses;
-    mapper->LidarMeasures.last_lio_update_time=20.;
+    const double source=mapper->localization_->quality().stamp;
+    ros::Time::setNow(ros::Time(source+delay));
+    mapper->last_timestamp_lidar=mapper->last_timestamp_imu=source+delay;
+    mapper->LidarMeasures.last_lio_update_time=source;
     mapper->new_imu=true;mapper->p_imu->imu_need_init=false;
     mapper->p_imu->IMU_mean_acc_norm=9.81;
     const auto previous_generation=mapper->estimate_generation_;
@@ -170,7 +174,7 @@ void outputGates(bool test_bad_payload = false) {
     REQUIRE(mapper->commitEstimate()==!pending);
     REQUIRE(mapper->estimate_generation_==previous_generation+(pending ? 0 : 1));
     if (expect) REQUIRE(mapper->estimate_generation_ > 0);
-    mapper->newest_imu.header.stamp.fromSec(20.01);mapper->newest_imu.linear_acceleration.z=9.81;
+    mapper->newest_imu.header.stamp.fromSec(source+.01);mapper->newest_imu.linear_acceleration.z=9.81;
     mapper->prop_imu_buffer.clear();mapper->prop_imu_buffer.push_back(mapper->newest_imu);
     mapper->publish_odometry(odom);mapper->publish_mavros(mavros);mapper->publish_path(path);mapper->imu_prop_callback();
     mapper->publishLocalizationStatus(true);spinFor(.15);
@@ -203,6 +207,7 @@ void outputGates(bool test_bad_payload = false) {
   mapper->localization_->committed(13.);publish(false);
   for(int i=0;i<=10;++i)mapper->localization_->updateQuality(goodQuality(13.+.1*i));
   REQUIRE(mapper->localization_->valid());publish(true);
+  publish(false,1.1); // Internally tracked, but too old to release any live pose.
   mapper->localization_clock_reset_=true;publish(false);
   mapper->localization_clock_reset_=false;mapper->localization_buffer_overrun_=true;publish(false);
 }

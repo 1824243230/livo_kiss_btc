@@ -73,15 +73,12 @@ public:
   void applyRelocalization(const sa_localization::Recovery& recovery,
                            std::optional<uint64_t> packet_revision = std::nullopt);
   sa_localization::Quality getTrackingQuality(bool visual) const;
-  bool checkLocalizationQuality(bool visual);
+  bool checkLocalizationQuality(bool visual, bool has_lidar_points=true);
   void publishLocalizationStatus(bool force = false);
   void publishLocalizationProgress();
   bool requestRelocalization(std_srvs::Trigger::Request&, std_srvs::Trigger::Response&);
   void saveMapMetadata(const std::string& pcd_path) const;
-  bool localizationOutputAllowed() const {
-    return !imu_discontinuous_ && !localization_clock_reset_ && !localization_buffer_overrun_ &&
-           (!localization_ || localization_->valid());
-  }
+  bool localizationOutputAllowed() const;
   
   bool sync_packages(LidarMeasureGroup &meas);
   static bool prop_imu_once(StatesGroup &state, double dt, double mean_acc_norm, V3D acc, V3D gyro);
@@ -123,6 +120,18 @@ public:
 
   // Serializes input discontinuities, commits and the actual pose enqueue.
   std::mutex mtx_buffer;
+  // Recorded at callback entry before calibration or rate selection, under mtx_buffer.
+  struct InputHeaders {
+    uint64_t count = 0, first_ns = 0, last_ns = 0;
+    uint64_t stamp_hash = 14695981039346656037ULL;
+    void observe(const ros::Time& stamp) {
+      last_ns = stamp.toNSec();
+      if (count++ == 0) first_ns = last_ns;
+      stamp_hash = (stamp_hash ^ last_ns) * 1099511628211ULL;
+    }
+  };
+  InputHeaders camera_headers_, lidar_headers_, imu_headers_;
+  uint64_t primary_images_queued_ = 0, rate_filtered_images_ = 0, camera_queue_evictions_ = 0;
   sa_localization::Config localization_config_;
   std::shared_ptr<sa_localization::PriorMapManager> prior_map_;
   std::unique_ptr<sa_localization::RelocalizationManager> localization_;
@@ -143,8 +152,9 @@ public:
   uint64_t propagation_revision_ = 0, event_revision_ = 0, estimate_generation_ = 0;
   bool paired_vio_valid_ = false;
   double localization_ros_time_=-1;
+  double tracking_progress_stamp_=-1, tracking_progress_ros_time_=-1;
   sensor_msgs::Imu::ConstPtr localization_boundary_;
-  V3D trusted_acc_bias_=V3D::Zero();
+  V3D trusted_acc_bias_=V3D::Zero(), trusted_gyro_bias_=V3D::Zero();
   std::condition_variable sig_buffer;
 
   SLAM_MODE slam_mode_;
@@ -174,7 +184,9 @@ public:
   bool accuracy_trace_ = false, accuracy_zero_visual_ = false;
   std::ofstream accuracy_camera_, accuracy_events_, accuracy_state_;
   std::ofstream constraint_observations_;
-  uint64_t accuracy_pending_hash_ = 0;
+  double pending_cloud_time_ = -1.; // Origin of pcl_proc_next point offsets.
+  double camera_lidar_interval_start_ = -1.; // Beginning of the most recent LiDAR cut for a camera event.
+  std::vector<std::pair<uint64_t,size_t>> accuracy_pending_points_;
 
   std::string image_valid_mask_;
   long long image_slot_ = -1;

@@ -41,6 +41,7 @@ localization:
   recovering_seconds: 1.0
   recovering_frames: 10
   tracking_min_matches: 30
+  tracking_support_seconds: 0.0
   good_min_matches: 50
   tracking_min_ratio: 0.10
   good_min_ratio: 0.20

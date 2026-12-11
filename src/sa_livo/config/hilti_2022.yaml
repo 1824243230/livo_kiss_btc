@@ -21,7 +21,7 @@ extrin_calib:
   Pcl: [-0.054976, 0.067540, -0.052060]
 
 time_offset:
-  img_time_offset: 0.0
+  img_time_offset: 0.0019071204237431304  # Phasma25 cam0: t_imu = t_cam + timeshift_cam_imu
   exposure_time_init: 0.0
 
 preprocess:

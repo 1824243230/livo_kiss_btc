@@ -8,6 +8,47 @@
 #include <limits>
 
 namespace sa_loop {
+Pose descriptorToAnchorMeasurement(const Pose& target_from_source,
+    const Eigen::Matrix3d& target_axes,const Eigen::Matrix3d& source_axes) {
+  Pose local=Pose::Identity();
+  local.linear()=target_axes.transpose()*target_from_source.linear()*source_axes;
+  local.translation()=target_axes.transpose()*target_from_source.translation();
+  return local;
+}
+namespace {
+Eigen::Matrix3d skew(const Eigen::Vector3d& v) {
+  Eigen::Matrix3d result;
+  result << 0,-v.z(),v.y(),v.z(),0,-v.x(),-v.y(),v.x(),0;
+  return result;
+}
+
+Matrix6 relativePoseCovariance(const Pose& a,const Pose& b,const Matrix6& covariance_a,
+                               const Matrix6& covariance_b,const Eigen::Matrix3d& rotation_jacobian) {
+  const Eigen::Matrix3d world_to_a=a.linear().transpose();
+  Matrix6 ja=Matrix6::Zero(),jb=Matrix6::Zero();
+  jb.topLeftCorner<3,3>()=rotation_jacobian*world_to_a;
+  ja.topLeftCorner<3,3>()=-jb.topLeftCorner<3,3>();
+  // t_ab = R_a^T (p_b - p_a). Rotating a moves the relative translation.
+  ja.bottomLeftCorner<3,3>()=world_to_a*skew(b.translation()-a.translation());
+  ja.bottomRightCorner<3,3>()=-world_to_a;
+  jb.bottomRightCorner<3,3>()=world_to_a;
+  const Matrix6 symmetric_a=.5*covariance_a+.5*covariance_a.transpose();
+  const Matrix6 symmetric_b=.5*covariance_b+.5*covariance_b.transpose();
+  return ja*symmetric_a*ja.transpose()+jb*symmetric_b*jb.transpose();
+}
+}
+
+Matrix6 odometryInformation(const Pose& a,const Pose& b,const Matrix6& covariance_a,
+                            const Matrix6& covariance_b) {
+  const Matrix6 covariance=relativePoseCovariance(a,b,covariance_a,covariance_b,Eigen::Matrix3d::Identity());
+  Matrix6 information=Matrix6::Zero();
+  for(int k=0;k<6;++k) {
+    const double floor=k<3 ? std::pow(2.*M_PI/180.,2) : .01;
+    information(k,k)=1./std::max(floor,std::abs(covariance(k,k)));
+  }
+  return information;
+}
+
 bool consistentCorrections(const Pose& previous,const Pose& current,const Eigen::Vector3d& anchor,
                            double distance,double angle_deg) {
   return (current*anchor-previous*anchor).norm()<=distance &&
@@ -32,24 +73,13 @@ bool consistentOdometry(const Pose& a,const Pose& b,const Matrix6& covariance_a,
   Eigen::Matrix<double,6,1> error;
   error.head<3>()=rotation.axis()*rotation.angle();
   error.tail<3>()=predicted.translation()-measurement.translation();
-  auto skew=[](const Eigen::Vector3d& v) {
-    Eigen::Matrix3d result;result<<0,-v.z(),v.y(),v.z(),0,-v.x(),-v.y(),v.x(),0;return result;
-  };
   const double angle=rotation.angle();const Eigen::Matrix3d w=skew(error.head<3>());
   const double coefficient=angle<1e-5 ? 1./12.+angle*angle/720. :
     (1.-.5*angle/std::tan(.5*angle))/(angle*angle);
   const Eigen::Matrix3d inverse_left=Eigen::Matrix3d::Identity()-.5*w+coefficient*w*w;
-  const Eigen::Matrix3d inverse_rotation=a.linear().transpose();
-  Matrix6 ja=Matrix6::Zero(),jb=Matrix6::Zero();
-  ja.topLeftCorner<3,3>()=-inverse_left*inverse_rotation;
-  jb.topLeftCorner<3,3>()=inverse_left*inverse_rotation;
-  ja.bottomLeftCorner<3,3>()=inverse_rotation*skew(b.translation()-a.translation());
-  ja.bottomRightCorner<3,3>()=-inverse_rotation;jb.bottomRightCorner<3,3>()=inverse_rotation;
   // Cross-time correlation is unavailable. Twice the sum of transformed
   // marginals bounds every compatible cross covariance conservatively.
-  const Matrix6 symmetric_a=.5*covariance_a+.5*covariance_a.transpose();
-  const Matrix6 symmetric_b=.5*covariance_b+.5*covariance_b.transpose();
-  Matrix6 covariance=2.*(ja*symmetric_a*ja.transpose()+jb*symmetric_b*jb.transpose());
+  Matrix6 covariance=2.*relativePoseCovariance(a,b,covariance_a,covariance_b,inverse_left);
   covariance.diagonal().head<3>().array()+=std::pow(2.*M_PI/180.,2);
   covariance.diagonal().tail<3>().array()+=.01;
   if(!error.allFinite() || !covariance.allFinite()) return false;
@@ -74,6 +104,16 @@ struct PoseParameters {
     p.linear() = Eigen::Map<const Eigen::Quaterniond>(q).normalized().toRotationMatrix();
     p.translation() = Eigen::Map<const Eigen::Vector3d>(t);
     return p;
+  }
+};
+struct GravityError {
+  Eigen::Vector3d body_direction, world_direction;
+  double sigma;
+  template<typename T> bool operator()(const T *q,T *r) const {
+    Eigen::Map<Eigen::Matrix<T,3,1>> residual(r);
+    residual=(Eigen::Map<const Eigen::Quaternion<T>>(q)*body_direction.cast<T>()-
+              world_direction.cast<T>())/T(sigma);
+    return true;
   }
 };
 struct EdgeError {
@@ -122,6 +162,10 @@ bool validPose(const Pose &p) {
       (p.linear().transpose()*p.linear()-Eigen::Matrix3d::Identity()).norm()<1e-5;
 }
 bool PoseGraph::optimize(int iterations) {
+  return optimize(Eigen::Vector3d::Zero(),0.,iterations);
+}
+bool PoseGraph::optimize(const Eigen::Vector3d& gravity_direction,double gravity_sigma_rad,int iterations) {
+  if(!std::isfinite(gravity_sigma_rad) || gravity_sigma_rad<0.) return false;
   if (nodes.empty()) return true;
   std::vector<PoseParameters> parameters;
   parameters.reserve(nodes.size());
@@ -133,6 +177,15 @@ bool PoseGraph::optimize(int iterations) {
   for (auto &p : parameters) {
     problem.AddParameterBlock(p.q,4,new ceres::EigenQuaternionManifold);
     problem.AddParameterBlock(p.t,3);
+  }
+  if(gravity_sigma_rad>0.) {
+    if(!gravity_direction.allFinite() || std::abs(gravity_direction.norm()-1.)>1e-5) return false;
+    for(size_t i=1;i<nodes.size();++i) {
+      auto* residual=new GravityError{nodes[i].raw.linear().transpose()*gravity_direction,
+                                      gravity_direction,gravity_sigma_rad};
+      problem.AddResidualBlock(new ceres::AutoDiffCostFunction<GravityError,3,4>(residual),
+                               nullptr,parameters[i].q);
+    }
   }
   for (const auto &edge : edges) {
     if (edge.a<0 || edge.b<0 || edge.a>=int(nodes.size()) || edge.b>=int(nodes.size()) ||

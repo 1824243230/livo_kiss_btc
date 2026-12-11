@@ -105,6 +105,46 @@ void voxelBoundaries() {
   REQUIRE(std::abs(sampled[2].x()-.4f)<1e-6f);
 }
 
+void descriptorRatioTies() {
+  using Matcher=kiss_matcher::ROBINMatching;
+  std::vector<Eigen::Vector3f> a{{0,0,0},{1,0,0},{0,1,0},{0,0,1}}, b=a;
+  Matcher::Feature fa,fb;
+  for(int i=0;i<4;++i) fa.emplace_back(Eigen::VectorXf::Constant(33, float(i)));
+  b.emplace_back(10.f,0.f,0.f);
+  fb=fa;
+  fb.push_back(fa.front());
+  Matcher matching(.2f);
+  const std::set<std::pair<int,int>> unique{{1,1},{2,2},{3,3}};
+  const auto check = [&] {
+    const Matcher::DescriptorIndex ia(fa), ib(fb);
+    for (bool cached : {false, true}) {
+      for (bool swap : {false, true}) {
+        const auto* source_index = swap ? &ib : &ia;
+        const auto* target_index = swap ? &ia : &ib;
+        matching.establishWithIndexes(swap ? b : a, swap ? a : b, swap ? fb : fa, swap ? fa : fb,
+                                      "max_core", .95f, true, cached ? source_index : nullptr,
+                                      cached ? target_index : nullptr);
+        const auto matches = matching.getCrossCheckedCorrespondences();
+        const std::set<std::pair<int,int>> actual(matches.begin(), matches.end());
+        REQUIRE(actual == unique);
+      }
+    }
+  };
+  check();
+  // The repeated descriptor now lies on the smaller side. A reciprocal
+  // single-neighbour lookup used to accept whichever copy FLANN returned.
+  for (int i : {20, 30}) {
+    a.emplace_back(float(i), 0.f, 0.f);
+    fa.push_back(Eigen::VectorXf::Constant(33, float(i)));
+  }
+  check();
+  const std::vector<Eigen::Vector3f> point{a.front()};
+  const Matcher::Feature feature{fa.front()};
+  matching.establishCorrespondences(point,point,feature,feature,"max_core",.95f,true);
+  REQUIRE(matching.getCrossCheckedCorrespondences().empty());
+  REQUIRE(matching.getNumInitialCorrespondences()==0 && matching.getNumPrunedCorrespondences()==0);
+}
+
 void coloredMapVoxelGrid() {
   pcl::PointCloud<pcl::PointXYZRGB> cloud;
   pcl::PointXYZRGB point;
@@ -197,6 +237,7 @@ int main(int argc,char** argv) {
   return test_support::run(argc,argv,{
     {"BtcEqualScorePeaks",equalPeaks},{"KissFeatureInputIsolation",inputIsolation},
     {"KissFeatureThreadSafety",threadSafety},{"KissVoxelBoundarySampling",voxelBoundaries},
+    {"KissDescriptorRatioTies",descriptorRatioTies},
     {"ColoredMapVoxelGrid",coloredMapVoxelGrid},
     {"ProcessedSensorTimeEvidence",processedTime},{"BoundedGicpCorrespondences",boundedGicpCorrespondences}
   });

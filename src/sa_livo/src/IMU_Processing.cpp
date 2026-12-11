@@ -422,8 +422,12 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
   // update and must not compensate it a second time.
   if (lidar_meas.lio_vio_flg == LIO)
   {
-    pcl_wait_proc.resize(lidar_meas.pcl_proc_cur->points.size());
     pcl_wait_proc = *(lidar_meas.pcl_proc_cur);
+    // Organized Ouster rings restart their point offsets on each row. Sort
+    // after sampling and capture-time partitioning to preserve point identity.
+    auto earlier=[](const PointType& a,const PointType& b){return a.curvature<b.curvature;};
+    if(!std::is_sorted(pcl_wait_proc.begin(),pcl_wait_proc.end(),earlier))
+      std::stable_sort(pcl_wait_proc.begin(),pcl_wait_proc.end(),earlier);
     lidar_meas.lidar_scan_index_now = 0;
     IMUpose.push_back(set_pose6d(0.0, acc_s_last, angvel_last, state_inout.vel_end, state_inout.pos_end, state_inout.rot_end));
   }
@@ -649,7 +653,7 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
   /*** undistort each lidar point during the LIO preprocessing event ***/
   if (lidar_meas.lio_vio_flg == LIO)
   {
-    auto it_pcl = pcl_wait_proc.points.end() - 1;
+    size_t remaining=pcl_wait_proc.size();
     M3D extR_Ri(Lid_rot_to_IMU.transpose() * state_inout.rot_end.transpose());
     V3D exrR_extT(Lid_rot_to_IMU.transpose() * Lid_offset_to_IMU);
     for (auto it_kp = IMUpose.end() - 1; it_kp != IMUpose.begin(); it_kp--)
@@ -657,18 +661,20 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
       auto head = it_kp - 1;
       auto tail = it_kp;
       R_imu << MAT_FROM_ARRAY(head->rot);
-      acc_imu << VEC_FROM_ARRAY(head->acc);
+      // Propagation records each interval's mean rate and acceleration at its end.
+      acc_imu << VEC_FROM_ARRAY(tail->acc);
       // cout<<"head imu acc: "<<acc_imu.transpose()<<endl;
       vel_imu << VEC_FROM_ARRAY(head->vel);
       pos_imu << VEC_FROM_ARRAY(head->pos);
-      angvel_avr << VEC_FROM_ARRAY(head->gyr);
+      angvel_avr << VEC_FROM_ARRAY(tail->gyr);
 
       // printf("head->offset_time: %lf \n", head->offset_time);
       // printf("it_pcl->curvature: %lf pt dt: %lf \n", it_pcl->curvature,
       // it_pcl->curvature / double(1000) - head->offset_time);
 
-      for (; it_pcl->curvature / double(1000) > head->offset_time; it_pcl--)
+      while(remaining>0 && pcl_wait_proc[remaining-1].curvature/1000.>=head->offset_time)
       {
+        auto it_pcl=&pcl_wait_proc[--remaining];
         dt = it_pcl->curvature / double(1000) - head->offset_time;
 
         /* Transform to the 'end' frame */
@@ -686,7 +692,6 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
         it_pcl->y = P_compensate(1);
         it_pcl->z = P_compensate(2);
 
-        if (it_pcl == pcl_wait_proc.points.begin()) break;
       }
     }
     pcl_out = pcl_wait_proc;

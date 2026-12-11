@@ -132,10 +132,10 @@ class VOXEL_LOC {
 namespace std {
 template <>
 struct hash<VOXEL_LOC> {
-  int64 operator()(const VOXEL_LOC &s) const {
+  size_t operator()(const VOXEL_LOC &s) const {
     using std::hash;
     using std::size_t;
-    return ((((s.z) * HASH_P) % MAX_N + (s.y)) * HASH_P) % MAX_N + (s.x);
+    return static_cast<size_t>((((s.z % MAX_N) * HASH_P) % MAX_N + s.y % MAX_N) * HASH_P % MAX_N) + static_cast<size_t>(s.x);
   }
 };
 }  // namespace std
@@ -363,7 +363,14 @@ class BtcDescManager {
   std::vector<BtcCandidate> RankedCandidates(const std::vector<BTC>& descriptors,
                   int min_triangles, BtcSearchTrace* trace=nullptr, int only_target=-1,
                   int weak_budget=0, bool refit=false);
+  // A weaker proposal still needs distinct noncollinear corners, finite plane
+  // support and independent dense registration before it can be used as an edge.
+  std::vector<BtcCandidate> RankedCandidates(const std::vector<BTC>& descriptors,
+                  int min_triangles, BtcSearchTrace* trace, int only_target,
+                  int weak_budget, bool refit, bool independent_dense_verification);
   bool RefineCandidate(int source, BtcCandidate& candidate);
+  // Produces a seed only. Callers must independently register and verify the dense clouds.
+  bool PrepareDenseSeed(int source, BtcCandidate& candidate);
 
   // Estimate an independently proposed historical edge using only triangle/plane geometry.
   bool MatchFrame(const std::vector<BTC>& descriptors, int target, double& score,
@@ -382,16 +389,18 @@ class BtcDescManager {
  private:
   /*Following are sub-processing functions*/
 
+  using VoxelMap = std::unordered_map<VOXEL_LOC, OctoTree>;
+
   // voxelization and plane detection
   void init_voxel_map(const pcl::PointCloud<pcl::PointXYZI>::Ptr &input_cloud,
-                      std::unordered_map<VOXEL_LOC, OctoTree *> &voxel_map);
+                      VoxelMap &voxel_map);
 
   // acquire planes from voxel_map
-  void get_plane(const std::unordered_map<VOXEL_LOC, OctoTree *> &voxel_map,
+  void get_plane(const VoxelMap &voxel_map,
                  pcl::PointCloud<pcl::PointXYZINormal>::Ptr &plane_cloud);
 
   void get_project_plane(
-      std::unordered_map<VOXEL_LOC, OctoTree *> &feat_map,
+      VoxelMap &feat_map,
       std::vector<std::shared_ptr<Plane>> &project_plane_list);
 
   void merge_plane(std::vector<std::shared_ptr<Plane>> &origin_list,
@@ -426,17 +435,17 @@ class BtcDescManager {
   void candidate_verify(
       const BTCMatchList &candidate_matcher, double &verify_score,
       std::pair<Eigen::Vector3d, Eigen::Matrix3d> &relative_pose,
-      std::vector<std::pair<BTC, BTC>> &sucess_match_vec, int min_triangles);
+      std::vector<std::pair<BTC, BTC>> &sucess_match_vec, int min_triangles, double *spatial_support = nullptr);
 
   // Get the transform between a matched std pair
-  void triangle_solver(std::pair<BTC, BTC> &std_pair, Eigen::Vector3d &t,
+  void triangle_solver(const std::pair<BTC, BTC> &std_pair, Eigen::Vector3d &t,
                        Eigen::Matrix3d &rot);
 
   // Geometrical verification by plane-to-plane icp threshold
   double plane_geometric_verify(
       const pcl::PointCloud<pcl::PointXYZINormal>::Ptr &source_cloud,
       const pcl::PointCloud<pcl::PointXYZINormal>::Ptr &target_cloud,
-      const std::pair<Eigen::Vector3d, Eigen::Matrix3d> &transform);
+      const std::pair<Eigen::Vector3d, Eigen::Matrix3d> &transform, double *spatial_support = nullptr);
 };
 
 #endif  // BTC_H

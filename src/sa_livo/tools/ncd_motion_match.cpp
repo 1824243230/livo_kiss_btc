@@ -107,6 +107,7 @@ loc::Config loadConfig(const YAML::Node& plan) {
   READ(overlap_min); READ(rmse_max); READ(gravity_max_deg); READ(observability_ratio);
   READ(verify_translation); READ(verify_rotation_deg); READ(ambiguity_overlap);
   READ(ambiguity_rmse); READ(match_timeout);
+  c.whole_map_max_voxels=p["whole_map_max_voxels"].as<int>(c.whole_map_max_voxels);
 #undef READ
   c.validate();
   return c;

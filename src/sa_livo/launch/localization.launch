@@ -6,6 +6,8 @@
   <arg name="camera_params_file" default="$(find sa_livo)/config/camera_pinhole.yaml" />
   <arg name="localization_params_file" default="$(find sa_livo)/config/localization.yaml" />
   <arg name="localization_overrides_file" default="" />
+  <arg name="img_rate_hz" default="" />
+  <arg name="motion_query" default="" />
   <arg name="direct_bag_path" default="" />
   <arg name="use_sim_time" default="false" />
   <arg name="use_rviz" default="false" />
@@ -17,6 +19,8 @@
     <rosparam command="load" file="$(arg localization_params_file)" />
     <rosparam if="$(eval arg('localization_overrides_file') != '')" command="load"
               file="$(arg localization_overrides_file)" />
+    <param if="$(eval arg('img_rate_hz') != '')" name="common/img_rate_hz" value="$(arg img_rate_hz)" type="double" />
+    <param if="$(eval arg('motion_query') != '')" name="localization/motion_query" value="$(arg motion_query)" type="bool" />
     <param name="localization/enabled" value="true" />
     <param name="loop_closure/enabled" value="false" />
     <param name="evaluation/output_dir" value="$(arg output_dir)" type="str" />

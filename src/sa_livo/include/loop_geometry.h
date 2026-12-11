@@ -10,6 +10,9 @@
 
 namespace sa_loop {
 using Pose = Eigen::Isometry3d;
+// The descriptor origins remain at each IMU anchor. Only its axes are rotated.
+Pose descriptorToAnchorMeasurement(const Pose& target_from_source,
+    const Eigen::Matrix3d& target_axes,const Eigen::Matrix3d& source_axes);
 using Matrix6 = Eigen::Matrix<double, 6, 6>;
 using Cloud = pcl::PointCloud<pcl::PointXYZI>;
 using Planes = pcl::PointCloud<pcl::PointXYZINormal>;
@@ -29,6 +32,9 @@ public:
   std::vector<GraphNode> nodes;
   std::vector<GraphEdge> edges;
   bool optimize(int iterations = 50);
+  // IMU roll and pitch stay observable during mapping. A positive standard
+  // deviation constrains graph tilt without constraining yaw or position.
+  bool optimize(const Eigen::Vector3d& gravity_direction,double gravity_sigma_rad,int iterations = 50);
   Pose correctionAt(double stamp) const;
 };
 struct VerificationConfig {
@@ -42,6 +48,12 @@ struct Verification {
   double overlap_forward = 0, overlap_reverse = 0, rmse = 0, eigen_ratio = 0;
   int plane_matches = 0;
   Matrix6 information = Matrix6::Zero();
+  void checkAnchorDistance(double measured_distance_m,double max_distance_m) {
+    if(accepted && max_distance_m>0. && measured_distance_m>max_distance_m) {
+      accepted=false;
+      reason="anchor_distance";
+    }
+  }
 };
 Verification verifyRegistration(const Cloud &source, const Cloud &target,
     const Planes &source_planes, const Planes &target_planes, const Pose &target_from_source,
@@ -50,6 +62,8 @@ Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool sourc
     bool target_complete,const Pose& seed,const VerificationConfig& cfg,Pose& measured);
 Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool source_complete,
     bool target_complete,const Pose& seed,const VerificationConfig& cfg,Pose& measured,int& attempts);
+Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool source_complete,
+    bool target_complete,const Pose& seed,const VerificationConfig& cfg,Pose& measured,int& attempts,bool perturb_yaw);
 using SupportBlock=std::array<int64_t,3>;
 bool independentClosure(const Pose& forward,const Pose& reverse,double meters,double degrees);
 std::vector<Matrix6> limitSharedInformation(const std::vector<GraphEdge>& edges,
@@ -60,6 +74,8 @@ void weightFrozenLoops(PoseGraph& graph,const std::function<Cloud::Ptr(int)>& lo
 Cloud::Ptr voxelFilter(const Cloud &cloud, double leaf);
 bool validPose(const Pose &pose);
 // Marginals use [world rotation perturbation; world additive translation].
+Matrix6 odometryInformation(const Pose& a,const Pose& b,const Matrix6& covariance_a,
+                            const Matrix6& covariance_b);
 bool consistentOdometry(const Pose& a,const Pose& b,const Matrix6& covariance_a,
                         const Matrix6& covariance_b,const Pose& measurement);
 enum class LoopSource { Btc, Nearest };

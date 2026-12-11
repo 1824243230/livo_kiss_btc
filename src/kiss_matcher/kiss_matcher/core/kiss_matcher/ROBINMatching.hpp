@@ -111,10 +111,7 @@ class ROBINMatching {
   bool swapped_ = false;
 
   template <typename T>
-  void buildKDTree(const std::vector<T>& data, KDTree* tree);
-
-  template <typename T>
-  void searchKDTree(const KDTree& tree,
+  int searchKDTree(const KDTree& tree,
                     const T& input,
                     std::array<int, 2>& indices,
                     std::array<float, 2>& dists,

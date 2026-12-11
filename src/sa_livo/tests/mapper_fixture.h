@@ -2,6 +2,12 @@
 #include "LIVMapper.h"
 #include "test_support.h"
 
+struct ScopedTestClock {
+  const bool simulated=ros::Time::isSimTime();
+  const ros::Time saved=ros::Time::now();
+  ~ScopedTestClock(){if(simulated) ros::Time::setNow(saved);else ros::Time::init();}
+};
+
 inline std::unique_ptr<LIVMapper> makeTestMapper() {
   ros::NodeHandle node, params("~");
   params.setParam("common/img_en",0);

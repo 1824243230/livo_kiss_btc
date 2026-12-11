@@ -4,6 +4,25 @@
 
 using namespace sa_localization;
 namespace {
+void duplicateSeedsRetainPlaceScore() {
+  const auto cfg=fixture::config();
+  MatchResult strong,partial,competitor;
+  strong.success=partial.success=competitor.success=true;
+  strong.overlap=.93;strong.rmse=.09;
+  partial.overlap=.70;partial.rmse=.03;
+  partial.T_map_lidar.translation().x()=.02;
+  competitor.overlap=.92;competitor.rmse=.095;
+  competitor.T_map_lidar.translation().x()=20.;
+  std::array<MatchResult,3> seeds{strong,partial,competitor};
+  std::array<size_t,3> order{0,1,2};
+  do {
+    std::vector<MatchResult> places;
+    for(size_t i:order) retainGlobalCandidate(places,seeds[i],cfg);
+    REQUIRE(places.size()==2);
+    const auto fit=selectGlobalCandidate(places,cfg);
+    REQUIRE(!fit.success && fit.reason=="ambiguous global candidates");
+  } while(std::next_permutation(order.begin(),order.end()));
+}
 void incomplete_search_with_and_without_trace() {
   auto config=fixture::config();
   auto map=fixture::map("btc_observable");
@@ -207,7 +226,52 @@ void hiddenInResidual() {
       std::atomic<bool>{false},nullptr,&full);
   REQUIRE(full.complete && full.candidates.size()>=2);
 }
+
+void sparseWideMapKeepsAllPlaces() {
+  auto cfg=fixture::config();
+  cfg.tile_size=20.; cfg.tile_stride=10.; cfg.query_radius=4.;
+  cfg.map_path=(fixture::directory()/"rich_repeated_rooms.pcd").string();
+  cfg.metadata_path=cfg.map_path+".yaml";
+  auto tiled=PriorMapManager::load(cfg);
+  REQUIRE(tiled->tiles().size()>1);
+  const auto coarse=filteredCloud(tiled->cloud(),cfg.kiss_resolution);
+  cfg.whole_map_max_voxels=static_cast<int>(coarse.size());
+  auto whole=PriorMapManager::load(cfg);
+  REQUIRE(whole->tiles().size()==2);
+  std::atomic<bool> cancel{false};
+  // A gap wider than the query diameter separates the two room searches.
+  auto result=KissRelocalizer(cfg).match(fixture::cloud("rich_query"),*whole,
+                                         Eigen::Vector3d(0,0,-1),cancel);
+  REQUIRE(!result.success && result.reason=="ambiguous global candidates");
+  --cfg.whole_map_max_voxels;
+  REQUIRE(PriorMapManager::load(cfg)->tiles().size()==tiled->tiles().size());
+}
+
+void translatedMapAndCompetingPlaces() {
+  auto cfg=fixture::config();
+  cfg.whole_map_max_voxels=250000;
+  const auto meta=fixture::map("btc_observable")->metadata();
+  const auto scene=fixture::cloud("btc_observable");
+  const auto query=fixture::cloud("rich_query");
+  Cloud shifted=scene;
+  const Eigen::Vector3f offset(347.13f,-89.27f,6.51f);
+  for(auto& point:shifted) point.getVector3fMap()+=offset;
+  const Eigen::Vector3d gravity(0.,0.,-1.);
+  std::atomic<bool> cancel{false};
+  KissRelocalizer matcher(cfg);
+  PriorMapManager unique(cfg,meta,shifted);
+  auto fit=matcher.match(query,unique,gravity,cancel);
+  REQUIRE(fit.success);
+  REQUIRE((fit.T_map_lidar.translation()-offset.cast<double>()-fixture::truth().translation()).norm()<.15);
+  Cloud repeated=scene;
+  repeated+=shifted;
+  PriorMapManager ambiguous(cfg,meta,repeated);
+  SearchTrace trace;
+  fit=matcher.matchTraced(query,ambiguous,gravity,cancel,nullptr,&trace);
+  REQUIRE(!fit.success && fit.reason=="ambiguous global candidates");
+  REQUIRE(trace.complete && trace.candidates.size()>=2);
+}
 }
 int main(int argc,char** argv) {
-  return test_support::run(argc,argv,{{"residual_cache_preserves_all_logical_jobs",residual_cache_preserves_all_logical_jobs},{"bounded_pruning_requires_full_pose_domain",bounded_pruning_requires_full_pose_domain},{"incomplete_search_with_and_without_trace",incomplete_search_with_and_without_trace},{"StageDeadline",stageDeadline},{"ResidualLimits",residualLimits},{"SecondTileTimeout",cutoffInSecondTile},{"HiddenInResidual",hiddenInResidual}});
+  return test_support::run(argc,argv,{{"DuplicateSeedsRetainPlaceScore",duplicateSeedsRetainPlaceScore},{"residual_cache_preserves_all_logical_jobs",residual_cache_preserves_all_logical_jobs},{"bounded_pruning_requires_full_pose_domain",bounded_pruning_requires_full_pose_domain},{"incomplete_search_with_and_without_trace",incomplete_search_with_and_without_trace},{"StageDeadline",stageDeadline},{"ResidualLimits",residualLimits},{"SecondTileTimeout",cutoffInSecondTile},{"HiddenInResidual",hiddenInResidual},{"SparseWideMapKeepsAllPlaces",sparseWideMapKeepsAllPlaces},{"TranslatedMapAndCompetingPlaces",translatedMapAndCompetingPlaces}});
 }

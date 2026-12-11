@@ -168,11 +168,19 @@ def read_tum(path):
     return Trajectory(times,poses)
 
 
+def noncollinear_positions(points):
+    points = np.asarray(points)
+    if len(points) < 3:
+        raise ValueError('need three noncollinear matched positions')
+    centered = points - points.mean(axis=0)
+    if np.linalg.matrix_rank(centered) < 2:
+        raise ValueError('need three noncollinear matched positions')
+    return centered
+
+
 def fit_rigid(src, dst):
     src, dst = np.asarray(src), np.asarray(dst)
-    a, b = src-src.mean(axis=0), dst-dst.mean(axis=0)
-    if len(src)<3 or min(np.linalg.matrix_rank(a),np.linalg.matrix_rank(b))<2:
-        raise ValueError('need three noncollinear matched positions')
+    a, b = noncollinear_positions(src), noncollinear_positions(dst)
     u, _, vt = np.linalg.svd(a.T @ b)
     sign = np.linalg.det(vt.T @ u.T)
     r = vt.T @ np.diag([1,1,sign]) @ u.T
@@ -189,10 +197,10 @@ def align_easy(mapped, truth, split):
             parts[int(stamp>=split)].append((int(stamp), p, ref))
     result = {'usable':False,'fit_count':len(parts[0]),'holdout_count':len(parts[1])}
     try:
-        transforms = []
-        for points in parts:
-            transforms.append(fit_rigid([p[:3,3] for _,p,_ in points],[g[:3,3] for _,_,g in points]))
-        t = transforms[0]
+        t = fit_rigid([p[:3,3] for _,p,_ in parts[0]], [g[:3,3] for _,_,g in parts[0]])
+        # Validate held-out geometric coverage, using only the first-lap transform.
+        noncollinear_positions([p[:3,3] for _,p,_ in parts[1]])
+        noncollinear_positions([g[:3,3] for _,_,g in parts[1]])
     except (ValueError,np.linalg.LinAlgError) as e:
         result['reason']=str(e)
         return result
@@ -206,7 +214,7 @@ def align_easy(mapped, truth, split):
     d,a=result['holdout_p95']
     result['usable']= d<=.1 and a<=1. and bool(result['support'])
     if not result['usable']:
-        result['reason']='Easy holdout alignment exceeds tolerance'
+        result['reason']='Prior map holdout alignment exceeds tolerance'
     return result
 
 

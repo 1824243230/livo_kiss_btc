@@ -26,7 +26,7 @@ struct RefinementStats {
 constexpr double kPi = 3.14159265358979323846;
 
 enum class State : uint8_t { WAIT_MAP, WAIT_SENSOR, WAIT_STATIONARY, RELOCALIZING,
-  VERIFYING, RECOVERING, TRACKING, DEGRADED, LOST, FAILED };
+  VERIFYING, RECOVERING, TRACKING, DEGRADED, LOST, FAILED, COLLECTING };
 const char* stateName(State state);
 
 struct Config {
@@ -34,6 +34,7 @@ struct Config {
   std::string map_path, metadata_path, calibration_id = "default", frame_id = "map";
   double map_sigma = 0.05, kiss_resolution = 0.3, fine_resolution = 0.15;
   double query_radius = 20.0, tile_size = 80.0, tile_stride = 40.0;
+  int whole_map_max_voxels = 0;  // Additional limit for treating a sparse, wide map as one search target.
   int min_inliers = 30, min_query_points = 100, threads = 2;
   double correspondence_distance = 0.5, overlap_min = 0.6, rmse_max = 0.2;
   double gravity_max_deg = 10.0, observability_ratio = 1e-5;
@@ -42,11 +43,14 @@ struct Config {
   bool descriptor_cache = false, prewarm_descriptor_cache = false; // Offline search study.
   double match_timeout = 30.0, retry_delay = 5.0;
   int max_attempts = 3;
+  bool motion_query = false;
+  std::string query_record_dir;
   double stationary_seconds = 1.0, stationary_translation = 0.05, stationary_rotation_deg = 1.0;
   double gyro_max = 0.05, gyro_std_max = 0.01, acc_std_max = 0.15;
   int stationary_frames = 5;
   double sensor_timeout = 0.5, bad_seconds = 0.5, no_observation_seconds = 0.3;
   double low_lidar_seconds = 2.0, good_seconds = 0.5, recovering_seconds = 1.0;
+  double tracking_support_seconds = 0.; // Duration of one LiDAR revolution for disjoint camera-time slices.
   int recovering_frames = 10, tracking_min_matches = 30, good_min_matches = 50;
   double tracking_min_ratio = 0.1, good_min_ratio = 0.2, bad_rms = 0.3;
   double visual_q_min = 0.05, max_position_variance = 3.0, max_rotation_variance = 0.25;
@@ -79,7 +83,7 @@ public:
   const RootPreparationTiming& rootPreparation() const;
 private:
   friend class KissRelocalizer;
-  void prepareFeatureIndex(const Config& config);
+  void prepareFeatureIndex(const Config& config,const Cloud* whole_input=nullptr);
   mutable std::mutex refinement_mutex_;
   mutable std::shared_ptr<detail::ResidualFeatureCache> residual_features_;
   mutable std::shared_ptr<const detail::RefinementTarget> refinement_target_;
@@ -91,6 +95,7 @@ private:
 
 struct Quality {
   double stamp = 0.0;
+  double lidar_interval_start = -1.; // Nonnegative only for a half-open LiDAR cut ending at stamp.
   int points = 0, matches = 0, visual_observations = 0;
   double raw_rms = std::numeric_limits<double>::infinity();
   double gated_rms = std::numeric_limits<double>::infinity();
@@ -109,6 +114,8 @@ public:
   const std::string& reason() const { return reason_; }
 private:
   Config config_;
+  struct LidarSlice { double begin; int matches, points; };
+  std::deque<LidarSlice> lidar_slices_;
   double last_ = -1, bad_since_ = -1, empty_since_ = -1, low_since_ = -1, good_since_ = -1;
   int good_frames_ = 0;
   std::string reason_;
@@ -118,7 +125,12 @@ struct ImuSample {
   double stamp = 0.0;
   Eigen::Vector3d acceleration = Eigen::Vector3d::Zero(), gyro = Eigen::Vector3d::Zero();
 };
-struct Packet { double stamp = 0.0; Cloud cloud; std::vector<ImuSample> imu; };
+struct Packet {
+  double stamp = 0.0; // scan end, seconds
+  Cloud cloud;
+  std::vector<ImuSample> imu;
+  std::vector<float> point_time_from_end;
+};
 struct MatchResult {
   bool success = false;
   std::string reason;
@@ -130,6 +142,8 @@ struct Recovery {
   MatchResult match;
   double stamp = 0.0;
   Eigen::Vector3d mean_acc = Eigen::Vector3d::Zero(), mean_gyro = Eigen::Vector3d::Zero();
+  bool moving = false;
+  Eigen::Vector3d velocity_lidar = Eigen::Vector3d::Zero(), angular_velocity_lidar = Eigen::Vector3d::Zero();
 };
 
 struct SearchPlan;
@@ -190,8 +204,10 @@ public:
 private:
   void invalidate();
   void failed(const std::string& reason);
-  void clearStationary();
+  void clearQuery();
+  State collectingState() const { return config_.motion_query ? State::COLLECTING : State::WAIT_STATIONARY; }
   bool stationary(const Packet& packet, Eigen::Isometry3d& T_anchor_current);
+  bool trackMotion(Packet& packet, Eigen::Isometry3d& T_anchor_current);
   Config config_;
   std::shared_ptr<const PriorMapManager> map_;
   Eigen::Matrix3d R_imu_lidar_;
@@ -201,7 +217,11 @@ private:
   State state_ = State::WAIT_SENSOR;
   std::string reason_ = "waiting for LiDAR and IMU";
   Quality quality_;
-  Cloud::Ptr anchor_, collected_;
+  Cloud::Ptr anchor_, collected_, previous_scan_;
+  std::string motion_failure_;
+  Eigen::Isometry3d local_pose_=Eigen::Isometry3d::Identity(), keyframe_pose_=Eigen::Isometry3d::Identity();
+  Eigen::Vector3d local_velocity_=Eigen::Vector3d::Zero(), local_acc_sum_=Eigen::Vector3d::Zero();
+  double motion_stamp_=-1, motion_acc_duration_=0;
   std::deque<ImuSample> imu_window_;
   Eigen::Vector3d mean_acc_ = Eigen::Vector3d::Zero(), mean_gyro_ = Eigen::Vector3d::Zero();
   double anchor_stamp_ = -1, last_stamp_ = -1, launch_stamp_ = -1, verify_stamp_ = -1;

@@ -1,31 +1,42 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "localization.h"
 #include <pcl/common/transforms.h>
+#include <pcl/io/pcd_io.h>
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 
 namespace sa_localization {
 const char* stateName(State state) {
   static const char* names[] = {"WAIT_MAP", "WAIT_SENSOR", "WAIT_STATIONARY", "RELOCALIZING", "VERIFYING",
-    "RECOVERING", "TRACKING", "DEGRADED", "LOST", "FAILED"};
+    "RECOVERING", "TRACKING", "DEGRADED", "LOST", "FAILED", "COLLECTING"};
   return names[static_cast<unsigned>(state)];
 }
 void TrackingQualityMonitor::reset() {
   last_=bad_since_=empty_since_=low_since_=good_since_=-1;
+  lidar_slices_.clear();
   good_frames_=0;
   reason_.clear();
 }
 State TrackingQualityMonitor::update(const Quality& q, State current) {
   if (!q.finite || !std::isfinite(q.position_variance) || !std::isfinite(q.rotation_variance) ||
-      !std::isfinite(q.stamp) || (last_>=0 && q.stamp<last_)) { reason_="non-finite state or timestamp rollback"; return State::LOST; }
-  const bool low = q.matches < config_.tracking_min_matches || q.ratio() < config_.tracking_min_ratio;
+      !std::isfinite(q.stamp) || (last_>=0 && q.stamp<last_)) {
+    reset(); reason_="non-finite state or timestamp rollback"; return State::LOST;
+  }
   const bool visual_low = q.visual_available && q.visual_q < config_.visual_q_min;
   const bool residual_bad = !std::isfinite(q.raw_rms) || q.raw_rms > config_.bad_rms;
   const bool uncertain = q.position_variance > config_.max_position_variance || q.rotation_variance > config_.max_rotation_variance;
   const bool critical_bad = !q.solved || uncertain || residual_bad;
+  // Each matched plane contributes one scalar constraint to a six-DOF pose.
+  const bool current_support = q.matches>=std::min(6,config_.tracking_min_matches) &&
+    q.matches<=q.points && q.ratio()>=config_.tracking_min_ratio;
   // LIO and VIO can report different results at the same sensor time. A new
   // failure must revoke validity, but duplicate samples cannot advance recovery.
   if (q.stamp == last_) {
-    if (!critical_bad) return current;
+    const bool rejected_slice = config_.tracking_support_seconds>0 && q.lidar_interval_start>=0 && !current_support;
+    if (!critical_bad && !rejected_slice) return current;
+    lidar_slices_.clear();
     if (bad_since_<0) bad_since_=q.stamp;
     good_since_=-1; good_frames_=0;
     if (current==State::RECOVERING || current==State::LOST ||
@@ -34,13 +45,32 @@ State TrackingQualityMonitor::update(const Quality& q, State current) {
     }
     reason_="critical tracking quality at repeated timestamp"; return State::DEGRADED;
   }
+  // A 40 Hz camera can expose four disjoint sectors of one 10 Hz scan.
+  // Accumulate only observed, solved sectors. A new poor ratio, failed solve
+  // or missing sector breaks continuity instead of borrowing older evidence.
+  int64_t matches=q.matches, points=q.points;
+  const double oldest = q.stamp-config_.tracking_support_seconds;
+  if (config_.tracking_support_seconds>0 && !critical_bad && current_support &&
+      q.lidar_interval_start>=0 && q.lidar_interval_start<q.stamp && q.lidar_interval_start>=oldest-1e-9) {
+    if (std::abs(q.lidar_interval_start-last_)>1e-9) lidar_slices_.clear();
+    while (!lidar_slices_.empty() && lidar_slices_.front().begin<oldest-1e-9) lidar_slices_.pop_front();
+    for (const auto& sector : lidar_slices_) {
+      matches+=sector.matches;
+      points+=sector.points;
+    }
+    lidar_slices_.push_back({q.lidar_interval_start,q.matches,q.points});
+  } else {
+    lidar_slices_.clear();
+  }
+  const double support_ratio = points>0 ? double(matches)/points : 0.;
+  const bool low = matches<config_.tracking_min_matches || support_ratio<config_.tracking_min_ratio;
   last_=q.stamp;
   const int signals = int(low) + int(residual_bad) + int(visual_low) + int(!q.solved || uncertain);
   const bool empty = q.matches==0 && (!q.visual_available || q.visual_observations==0 || visual_low);
   auto timer = [&](bool active,double& since) { if (!active) since=-1; else if(since<0) since=q.stamp; };
   timer(critical_bad || signals>=2,bad_since_); timer(empty,empty_since_); timer(low,low_since_);
-  const bool good = !critical_bad && q.matches>=config_.good_min_matches &&
-    q.ratio()>=config_.good_min_ratio && std::isfinite(q.raw_rms) && q.raw_rms<=config_.rmse_max;
+  const bool good = !critical_bad && matches>=config_.good_min_matches &&
+    support_ratio>=config_.good_min_ratio && std::isfinite(q.raw_rms) && q.raw_rms<=config_.rmse_max;
   timer(good,good_since_);
   good_frames_ = good ? good_frames_+1 : 0;
   auto elapsed = [&](double since,double duration) { return since>=0 && q.stamp-since+1e-9>=duration; };
@@ -74,17 +104,20 @@ RelocalizationManager::~RelocalizationManager() {
 bool RelocalizationManager::processesTracking() const {
   return state_==State::TRACKING || state_==State::DEGRADED || state_==State::RECOVERING;
 }
-void RelocalizationManager::clearStationary() {
+void RelocalizationManager::clearQuery() {
   anchor_.reset(); collected_.reset(); anchor_stamp_=-1; collected_frames_=verified_frames_=0; imu_window_.clear();
+  previous_scan_.reset();
+  motion_stamp_=-1; local_pose_.setIdentity(); keyframe_pose_.setIdentity();
+  local_velocity_.setZero(); local_acc_sum_.setZero(); motion_acc_duration_=0;
 }
 void RelocalizationManager::invalidate() {
   ++generation_;
   if(cancel_) cancel_->store(true);
-  clearStationary();
+  clearQuery();
 }
 void RelocalizationManager::request(const std::string& reason) {
   invalidate(); monitor_.reset(); attempts_=0;
-  state_=State::WAIT_STATIONARY; reason_=reason; retry_after_=std::chrono::steady_clock::now();
+  state_=collectingState(); reason_=reason; retry_after_=std::chrono::steady_clock::now();
 }
 void RelocalizationManager::clockReset() {
   request("timestamp rollback: discarded old task and history"); last_stamp_=-1;
@@ -102,7 +135,7 @@ void RelocalizationManager::rejectPacket(double stamp,const std::string& reason)
 }
 void RelocalizationManager::failed(const std::string& reason) {
   invalidate(); reason_=reason;
-  state_=attempts_>=config_.max_attempts ? State::FAILED : State::WAIT_STATIONARY;
+  state_=attempts_>=config_.max_attempts ? State::FAILED : collectingState();
   retry_after_=std::chrono::steady_clock::now()+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(config_.retry_delay));
 }
 void RelocalizationManager::poll() {
@@ -140,6 +173,83 @@ bool RelocalizationManager::stationary(const Packet& packet,Eigen::Isometry3d& t
   }
   return matcher_.stationaryTransform(packet.cloud,*anchor_,transform);
 }
+
+bool RelocalizationManager::trackMotion(Packet& packet,Eigen::Isometry3d& relative) {
+  motion_failure_="invalid IMU or scan timing";
+  if (packet.imu.empty()) return false;
+  Eigen::Vector3d acc=Eigen::Vector3d::Zero(), gyro=Eigen::Vector3d::Zero();
+  for (const auto& sample : packet.imu) {
+    if (!sample.acceleration.allFinite() || !sample.gyro.allFinite()) return false;
+    acc+=sample.acceleration; gyro+=sample.gyro;
+  }
+  acc/=packet.imu.size(); mean_gyro_=gyro/packet.imu.size();
+  const Eigen::Vector3d omega=R_imu_lidar_.transpose()*mean_gyro_;
+  const double speed=omega.norm();
+  const Eigen::Vector3d axis=speed>1.e-9 ? omega.normalized() : Eigen::Vector3d::UnitX();
+  const Eigen::Vector3d body_velocity=local_pose_.linear().transpose()*local_velocity_;
+  if (!packet.point_time_from_end.empty()) {
+    if (packet.point_time_from_end.size()!=packet.cloud.size()) return false;
+    for (size_t i=0;i<packet.cloud.size();++i) {
+      const double dt=packet.point_time_from_end[i];
+      if (!std::isfinite(dt) || dt>1.e-6 || dt < -config_.sensor_timeout) return false;
+      auto p=packet.cloud[i].getVector3fMap();
+      p=(Eigen::AngleAxisd(speed*dt,axis)*p.cast<double>()+dt*body_velocity).cast<float>();
+    }
+  }
+  packet.cloud=filteredCloud(packet.cloud,config_.fine_resolution,config_.query_radius);
+  // Register each scan to a nearby keyframe in an arbitrary local coordinate system.
+  // Neither the map, a global pose nor the search worker's candidate enters this odometry.
+  Cloud coarse=filteredCloud(packet.cloud,2.*config_.fine_resolution);
+  if (coarse.size()<size_t(config_.min_query_points)) { motion_failure_="too few local scan points";return false; }
+  if (!anchor_) {
+    previous_scan_=anchor_=coarse.makeShared(); collected_=packet.cloud.makeShared();
+    anchor_stamp_=motion_stamp_=packet.stamp; collected_frames_=1;
+    mean_acc_=acc;
+    relative.setIdentity();
+    return acc.norm()>1.e-3;
+  }
+  const double dt=packet.stamp-motion_stamp_;
+  if (dt<=0 || dt>config_.sensor_timeout) return false;
+  Eigen::Isometry3d predicted=local_pose_;
+  predicted.linear()=local_pose_.linear()*Eigen::AngleAxisd(speed*dt,axis).toRotationMatrix();
+  predicted.translation()+=local_velocity_*dt;
+  auto fit=matcher_.refine(coarse,*anchor_,keyframe_pose_.inverse()*predicted);
+  bool renew_keyframe=false;
+  if (fit.success) {
+    relative=keyframe_pose_*fit.T_map_lidar;
+    renew_keyframe=fit.T_map_lidar.translation().norm()>1. ||
+                   Eigen::AngleAxisd(fit.T_map_lidar.linear()).angle()>10.*kPi/180.;
+  } else {
+    motion_failure_=fit.reason;
+    if (previous_scan_==anchor_) return false;
+    // A viewpoint change can reduce overlap with the keyframe while adjacent scans still agree.
+    fit=matcher_.refine(coarse,*previous_scan_,local_pose_.inverse()*predicted);
+    if (!fit.success) { motion_failure_+=" / adjacent scan: "+fit.reason; return false; }
+    relative=local_pose_*fit.T_map_lidar;
+    renew_keyframe=true;
+  }
+  // GICP accepts a pose with finite numerical rotation error. Future predictions use
+  // Isometry::inverse() (transpose), so keep every committed local rotation on SO(3).
+  relative.linear()=Eigen::Quaterniond(relative.linear()).normalized().toRotationMatrix();
+  local_velocity_=(relative.translation()-local_pose_.translation())/dt;
+  local_pose_=relative;
+  motion_stamp_=packet.stamp;
+  previous_scan_=coarse.makeShared();
+  if (renew_keyframe) {
+    anchor_=previous_scan_;
+    keyframe_pose_=relative;
+  }
+  // Average specific force in one frame, not across changing body orientations.
+  // After launch keep the anchor gravity fixed so later motion cannot tilt the query.
+  if (state_==State::COLLECTING) {
+    local_acc_sum_+=dt*(relative.linear()*R_imu_lidar_.transpose()*acc);
+    motion_acc_duration_+=dt;
+  }
+  if (motion_acc_duration_<=0 || local_acc_sum_.norm()<1.e-3) return false;
+  mean_acc_=R_imu_lidar_*relative.linear().transpose()*(local_acc_sum_/motion_acc_duration_);
+  return true;
+}
+
 const char* verificationCorrection(const Config& config,const Eigen::Isometry3d& prediction,
     const Eigen::Isometry3d& relative,const Eigen::Isometry3d& fit,const Eigen::Isometry3d* previous,
     Eigen::Isometry3d& anchor) {
@@ -163,16 +273,32 @@ bool RelocalizationManager::ingest(const Packet& input) {
   last_stamp_=input.stamp;
   if(std::isfinite(input.stamp) && input.stamp>=0) processed_stamp_=input.stamp;
   if(state_==State::FAILED) return false;
-  if(state_==State::WAIT_SENSOR || state_==State::LOST) { state_=State::WAIT_STATIONARY; reason_="waiting for stationary LiDAR and IMU"; }
+  if(state_==State::WAIT_SENSOR || state_==State::LOST) {
+    state_=collectingState();
+    reason_=config_.motion_query ? "accumulating a motion-compensated LiDAR query" : "waiting for stationary LiDAR and IMU";
+  }
   Packet packet=input;
-  packet.cloud=filteredCloud(input.cloud,config_.fine_resolution,config_.query_radius);
   Eigen::Isometry3d relative=Eigen::Isometry3d::Identity();
-  if(!stationary(packet,relative)) {
+  if (!config_.motion_query) packet.cloud=filteredCloud(input.cloud,config_.fine_resolution,config_.query_radius);
+  if(!(config_.motion_query ? trackMotion(packet,relative) : stationary(packet,relative))) {
     const bool matching=state_==State::RELOCALIZING || state_==State::VERIFYING;
+    if (config_.motion_query) {
+      const auto reason="local scan registration: "+motion_failure_;
+      // Keep the last geometrically verified local pose across a short dropout. A skipped
+      // scan never enters the query or verifies a candidate. Re-anchor after a longer gap.
+      if (motion_stamp_>=0 && packet.stamp-motion_stamp_<config_.sensor_timeout) {
+        reason_=reason; return false;
+      }
+      if (matching) { failed(reason); return false; }
+      invalidate(); reason_=reason; return false;
+    }
     invalidate();
     // Keep current IMUs for the next packet rather than requiring callback batching to provide a full window.
     for(const auto& imu:packet.imu) imu_window_.push_back(imu);
-    if(matching) { state_=State::WAIT_STATIONARY; reason_="motion invalidated matching task"; }
+    if(matching) {
+      state_=collectingState();
+      reason_="motion invalidated matching task";
+    }
     return false;
   }
   if(state_==State::VERIFYING) {
@@ -191,9 +317,17 @@ bool RelocalizationManager::ingest(const Packet& input) {
     previous_anchor_=anchor_estimate; verify_stamp_=packet.stamp;
     if(++verified_frames_<2) return false;
     recovery_={result,packet.stamp,mean_acc_,mean_gyro_};
+    if (config_.motion_query) {
+      recovery_.moving=true;
+      recovery_.velocity_lidar=relative.linear().transpose()*local_velocity_;
+      recovery_.angular_velocity_lidar=R_imu_lidar_.transpose()*mean_gyro_;
+    }
     return true;
   }
-  if(state_!=State::WAIT_STATIONARY) return false;
+  if(state_!=collectingState()) return false;
+  if (attempts_>=config_.max_attempts) {
+    state_=State::FAILED; reason_="global matching attempt limit reached"; return false;
+  }
   if(collected_frames_<config_.stationary_frames || packet.stamp-anchor_stamp_<config_.stationary_seconds) {
     if(packet.stamp>anchor_stamp_) {
       Cloud transformed;
@@ -209,6 +343,17 @@ bool RelocalizationManager::ingest(const Packet& input) {
   cancel_=std::make_shared<std::atomic<bool>>(false); launched_at_=std::chrono::steady_clock::now();
   auto source=std::make_shared<const Cloud>(*collected_); auto map=map_; auto token=cancel_; auto config=config_;
   auto function=match_function_; const Eigen::Vector3d gravity=relative.linear()*R_imu_lidar_.transpose()*(-mean_acc_.normalized());
+  if (!config_.query_record_dir.empty()) {
+    const auto folder=std::filesystem::path(config_.query_record_dir)/"queries";
+    std::filesystem::create_directories(folder);
+    const auto stem=folder/std::to_string(generation_);
+    if (pcl::io::savePCDFileBinary(stem.string()+".pcd",*source)<0)
+      throw std::runtime_error("cannot record localization query "+stem.string());
+    std::ofstream metadata(stem.string()+".yaml");
+    metadata<<std::setprecision(17)<<"anchor_stamp: "<<anchor_stamp_<<"\nlaunch_stamp: "<<launch_stamp_
+            <<"\ngravity: ["<<gravity.x()<<", "<<gravity.y()<<", "<<gravity.z()<<"]\n";
+    if (!metadata) throw std::runtime_error("cannot record localization query metadata");
+  }
   const Eigen::Vector3d hint=hint_; const bool have_hint=have_hint_;
   future_=std::async(std::launch::async,[source,map,token,config,function,gravity,hint,have_hint]() {
     if(function) return function(*source,gravity,*token);
@@ -218,7 +363,7 @@ bool RelocalizationManager::ingest(const Packet& input) {
   return false;
 }
 void RelocalizationManager::committed(double stamp) {
-  state_=State::RECOVERING; reason_="observing recovered LiDAR tracking"; monitor_.reset(); clearStationary();
+  state_=State::RECOVERING; reason_="observing recovered LiDAR tracking"; monitor_.reset(); clearQuery();
   quality_=Quality();quality_.stamp=stamp;
 }
 void RelocalizationManager::updateQuality(const Quality& q) {
@@ -227,10 +372,12 @@ void RelocalizationManager::updateQuality(const Quality& q) {
   if(!processesTracking()) return;
   const auto next=monitor_.update(q,state_);
   state_=next; reason_=monitor_.reason();
-  if(next==State::LOST) { invalidate(); attempts_=0; retry_after_=std::chrono::steady_clock::now(); }
-  if(next==State::TRACKING) {
-    attempts_=0;
-    // The mapper supplies a hint from its last trusted pose, see setRecoveryHint.
+  if(next==State::LOST) {
+    invalidate();
+    retry_after_=std::chrono::steady_clock::now();
+    if(attempts_>=config_.max_attempts) state_=State::FAILED;
   }
+  // Only a trusted map pose closes the current localization episode.
+  if(next==State::TRACKING) attempts_=0;
 }
 } // namespace sa_localization

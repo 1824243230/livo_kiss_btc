@@ -12,12 +12,18 @@ void LIVMapper::readLocalizationParameters()
   LOC_PARAM(enabled); LOC_PARAM(map_path); LOC_PARAM(metadata_path); LOC_PARAM(calibration_id); LOC_PARAM(frame_id);
   LOC_PARAM(map_sigma); LOC_PARAM(kiss_resolution); LOC_PARAM(fine_resolution); LOC_PARAM(query_radius);
   LOC_PARAM(tile_size); LOC_PARAM(tile_stride); LOC_PARAM(min_inliers); LOC_PARAM(min_query_points); LOC_PARAM(threads);
+  LOC_PARAM(whole_map_max_voxels);
   LOC_PARAM(correspondence_distance); LOC_PARAM(overlap_min); LOC_PARAM(rmse_max); LOC_PARAM(gravity_max_deg);
   LOC_PARAM(observability_ratio); LOC_PARAM(verify_translation); LOC_PARAM(verify_rotation_deg);
   LOC_PARAM(ambiguity_overlap); LOC_PARAM(ambiguity_rmse); LOC_PARAM(match_timeout); LOC_PARAM(retry_delay); LOC_PARAM(max_attempts);
   LOC_PARAM(stationary_seconds); LOC_PARAM(stationary_frames); LOC_PARAM(stationary_translation); LOC_PARAM(stationary_rotation_deg);
+  LOC_PARAM(motion_query);
+  bool save_queries=false;
+  node.param("evaluation/save_relocalization_queries",save_queries,false);
+  if(save_queries) node.getParam("evaluation/output_dir",localization_config_.query_record_dir);
   LOC_PARAM(gyro_max); LOC_PARAM(gyro_std_max); LOC_PARAM(acc_std_max); LOC_PARAM(sensor_timeout);
   LOC_PARAM(bad_seconds); LOC_PARAM(no_observation_seconds); LOC_PARAM(low_lidar_seconds); LOC_PARAM(good_seconds);
+  LOC_PARAM(tracking_support_seconds);
   LOC_PARAM(recovering_seconds); LOC_PARAM(recovering_frames); LOC_PARAM(tracking_min_matches); LOC_PARAM(good_min_matches);
   LOC_PARAM(tracking_min_ratio); LOC_PARAM(good_min_ratio); LOC_PARAM(bad_rms); LOC_PARAM(visual_q_min);
   LOC_PARAM(max_position_variance); LOC_PARAM(max_rotation_variance); LOC_PARAM(reset_rotation_std_deg);
@@ -94,6 +100,9 @@ void LIVMapper::publishLocalizationStatus(bool force)
   message.state_name=sa_localization::stateName(localization_->state());
   message.valid=localizationOutputAllowed(); message.stop_required=!message.valid;
   message.reason=localization_->reason(); message.map_version=prior_map_->metadata().version;
+  if(localization_->valid() && !message.valid && !imu_discontinuous_ &&
+     !localization_clock_reset_ && !localization_buffer_overrun_)
+    message.reason="tracking estimate is delayed";
   message.attempt_id=localization_->attemptId(); message.attempts=localization_->attempts();
   const auto& q=localization_->quality();
   message.source_stamp=sec2Stamp(std::max(0.,q.stamp));
@@ -133,6 +142,17 @@ bool LIVMapper::localizationSensorsStaleLocked() const
                                              : std::max(last_timestamp_lidar,last_timestamp_imu);
   return now > 0. && (now-last_timestamp_lidar > localization_config_.sensor_timeout ||
                       now-last_timestamp_imu > localization_config_.sensor_timeout);
+}
+
+bool LIVMapper::localizationOutputAllowed() const
+{
+  if(imu_discontinuous_ || localization_clock_reset_ || localization_buffer_overrun_) return false;
+  if(!localization_) return true;
+  if(!localization_->valid()) return false;
+  if(!direct_bag_path_.empty()) return true; // offline replay has no live ROS clock deadline
+  const double now=ros::Time::now().toSec();
+  return now>=localization_ros_time_ &&
+         now-localization_->quality().stamp<=2*localization_config_.sensor_timeout;
 }
 
 bool LIVMapper::processLocalization()
@@ -183,13 +203,22 @@ bool LIVMapper::processLocalization()
     }
     LidarMeasures=LidarMeasureGroup(); lidar_pushed=false;
   }
-  if(direct_bag_path_.empty() && localization_->processesTracking() && localization_->quality().stamp>0 &&
-      now-localization_->quality().stamp>2*localization_config_.sensor_timeout) {
-    std::lock_guard<std::mutex> lock(mtx_buffer);
-    revokeImuLocked("no synchronized tracking updates despite incoming sensors");
-    imu_wait_reported_ = true;
-    localization_->sensorWait("no synchronized tracking updates despite incoming sensors");
-    LidarMeasures=LidarMeasureGroup();lidar_pushed=false;
+  if(direct_bag_path_.empty() && localization_->processesTracking()) {
+    const double stamp=localization_->quality().stamp;
+    // Judge liveness by the arrival of distinct synchronized updates. Their source
+    // timestamps may trail the player while the estimator is processing a backlog.
+    if(stamp>tracking_progress_stamp_) {
+      tracking_progress_stamp_=stamp;
+      tracking_progress_ros_time_=now;
+    } else if(now-tracking_progress_ros_time_>2*localization_config_.sensor_timeout) {
+      std::lock_guard<std::mutex> lock(mtx_buffer);
+      revokeImuLocked("no synchronized tracking updates despite incoming sensors");
+      imu_wait_reported_ = true;
+      localization_->sensorWait("no synchronized tracking updates despite incoming sensors");
+      LidarMeasures=LidarMeasureGroup();lidar_pushed=false;
+    }
+  } else {
+    tracking_progress_stamp_=-1;
   }
   publishLocalizationStatus();
   if(localization_->processesTracking()) return false;
@@ -232,7 +261,12 @@ bool LIVMapper::processLocalization()
         V3D(m.angular_velocity.x,m.angular_velocity.y,m.angular_velocity.z)});
     }
     packet.cloud.reserve(cloud->size());
-    for(const auto& p:*cloud) packet.cloud.push_back(pcl::PointXYZ(p.x,p.y,p.z));
+    if (localization_config_.motion_query) packet.point_time_from_end.reserve(cloud->size());
+    for(const auto& p:*cloud) {
+      packet.cloud.push_back(pcl::PointXYZ(p.x,p.y,p.z));
+      if (localization_config_.motion_query)
+        packet.point_time_from_end.push_back(float(double(p.curvature)/1000.-duration));
+    }
     lid_raw_data_buffer.pop_front(); lid_header_time_buffer.pop_front();
     while(!img_time_buffer.empty() && img_time_buffer.front()+exposure_time_init<=packet.stamp) { img_time_buffer.pop_front(); img_buffer.pop_front(); }
     while(!img2_time_buffer.empty() && img2_time_buffer.front()<=packet.stamp) { img2_time_buffer.pop_front(); img2_buffer.pop_front(); }
@@ -259,7 +293,8 @@ void LIVMapper::applyRelocalization(const sa_localization::Recovery& recovery,
   if (!localization_boundary_ || localization_clock_reset_ || localization_buffer_overrun_ ||
       (packet_revision && *packet_revision != propagation_revision_)) return;
   Eigen::Isometry3d extrinsic=Eigen::Isometry3d::Identity(); extrinsic.linear()=extR; extrinsic.translation()=extT;
-  const StatesGroup restored=makeRecoveredState(recovery,extrinsic,prior_map_->metadata().gravity,trusted_acc_bias_,localization_config_);
+  const StatesGroup restored=makeRecoveredState(recovery,extrinsic,prior_map_->metadata().gravity,trusted_acc_bias_,
+                                                localization_config_,trusted_gyro_bias_);
   p_imu->resetForRelocalization(recovery.stamp,localization_boundary_,restored,recovery.mean_acc);
   latest_ekf_acc_norm_ = p_imu->IMU_mean_acc_norm;
   _state=state_propagat=latest_ekf_state=imu_propagate=restored;
@@ -302,6 +337,8 @@ sa_localization::Quality LIVMapper::getTrackingQuality(bool visual) const
 {
   sa_localization::Quality q;
   q.stamp=measurementStamp().toSec(); q.points=feats_down_size;
+  if (visual && LidarMeasures.lio_vio_flg==VIO && !lio_only_event_)
+    q.lidar_interval_start = camera_lidar_interval_start_;
   q.matches=voxelmap_manager->effct_feat_num_; q.degenerate=voxelmap_manager->degenerate_update_;
   q.eigenvalues=voxelmap_manager->fused_last_.eigenvals;
   q.visual_available=visual && sa_vio && sa_vio->windowSize()>=2;
@@ -336,10 +373,16 @@ sa_localization::Quality LIVMapper::getTrackingQuality(bool visual) const
   return q;
 }
 
-bool LIVMapper::checkLocalizationQuality(bool visual)
+bool LIVMapper::checkLocalizationQuality(bool visual, bool has_lidar_points)
 {
   if(!localization_) return true;
-  const auto quality = getTrackingQuality(visual);
+  sa_localization::Quality quality;
+  if (has_lidar_points) {
+    quality=getTrackingQuality(visual);
+  } else {
+    quality.stamp=measurementStamp().toSec();
+    quality.solved=false;
+  }
   {
     std::lock_guard<std::mutex> lock(mtx_buffer);
     if (event_revision_ != propagation_revision_ || imu_discontinuous_ ||
@@ -347,6 +390,7 @@ bool LIVMapper::checkLocalizationQuality(bool visual)
     localization_->updateQuality(quality);
     if (localization_->valid()) {
       if (_state.bias_a.allFinite() && _state.bias_a.norm()<2.) trusted_acc_bias_=_state.bias_a;
+      if (_state.bias_g.allFinite()) trusted_gyro_bias_=_state.bias_g;
       localization_->setRecoveryHint(_state.pos_end);
     }
     if (!localization_->processesTracking()) {

@@ -10,6 +10,7 @@ struct FrontendSnapshot {
   Pose pose=Pose::Identity();
   Matrix6 covariance=Matrix6::Identity(); // world rotation/world additive translation
   Cloud::ConstPtr cloud; // points in IMU coordinates at stamp; never mutated by worker
+  Eigen::Vector3d gravity = Eigen::Vector3d::Zero();
   double visual_quality=0;
   int visual_observations=0;
 };
@@ -17,10 +18,16 @@ struct LoopConfig {
   bool enabled=false, offline=false;
   std::string output_dir, btc_config;
   std::string odom_frame="camera_init", map_frame="map";
-  int queue_limit=32, min_triangles=6;
+  int queue_limit=32; // Maximum queued, voxel-filtered submaps awaiting graph processing.
+  int min_triangles=6;
   double submap_seconds=1, submap_distance=2, submap_angle_deg=20, voxel=.2;
   double exclusion_seconds=30, min_btc_score=.5;
   double consistency_distance=.5, consistency_angle_deg=5;
+  double max_anchor_distance_m=0.; // A positive value defines a local revisit in this mapping profile.
+  double btc_similarity=-1., btc_side_tolerance=-1., btc_track_seconds=0.;
+  double gravity_sigma_deg=0.;
+  bool dense_btc=false;
+  bool btc_common_axes=false, dense_corner_proposals=false;
   VerificationConfig verification;
 };
 LoopConfig loadLoopConfig(const ros::NodeHandle &node,const std::string &output_dir,bool offline);

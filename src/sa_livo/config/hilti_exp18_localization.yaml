@@ -1,0 +1,8 @@
+localization:
+  # Sparse long-range returns can exceed the spatial tile limit of this indoor map.
+  whole_map_max_voxels: 250000
+  # Match counts describe one 10 Hz Pandar revolution. Camera updates consume disjoint sectors.
+  tracking_support_seconds: 0.1
+common:
+  # Keep every recorded image; LiDAR/IMU synchronization uses the sensor timestamps.
+  img_rate_hz: 0.0

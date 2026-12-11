@@ -1,0 +1,35 @@
+<launch>
+  <arg name="direct_bag_path" default="" />
+  <arg name="map_path" default="" />
+  <arg name="loop_enabled" default="false" />
+  <arg name="mapping_img_rate_hz" default="0" doc="Use every cam0 image at its recorded timestamp." />
+  <arg name="motion_query" default="true" />
+  <arg name="localization_params" default="$(find sa_livo)/config/hilti_exp18_localization.yaml" />
+  <arg name="output_dir" default="$(env HOME)/.ros/sa_livo/hilti_exp18/$(anon run)" />
+  <arg name="use_sim_time" default="false" />
+  <arg name="sensor" value="$(find sa_livo)/config/hilti_2022.yaml" />
+  <arg name="camera" value="$(find sa_livo)/config/camera_hilti_2022.yaml" />
+  <arg name="rig" value="hilti_phasma25_cam0" />
+  <include file="$(find sa_livo)/launch/mapping_livo_loop.launch" if="$(eval arg('map_path') == '')">
+    <arg name="params_file" value="$(arg sensor)" />
+    <arg name="camera_params_file" value="$(arg camera)" />
+    <arg name="direct_bag_path" value="$(arg direct_bag_path)" />
+    <arg name="loop_enabled" value="$(arg loop_enabled)" />
+    <arg name="loop_profile_file" value="$(find sa_livo)/config/hilti_exp18_loop.yaml" />
+    <arg name="img_rate_hz" value="$(arg mapping_img_rate_hz)" />
+    <arg name="output_dir" value="$(arg output_dir)" />
+    <arg name="calibration_id" value="$(arg rig)" />
+    <arg name="use_sim_time" value="$(arg use_sim_time)" />
+  </include>
+  <include file="$(find sa_livo)/launch/localization.launch" if="$(eval arg('map_path') != '')">
+    <arg name="sensor_params_file" value="$(arg sensor)" />
+    <arg name="camera_params_file" value="$(arg camera)" />
+    <arg name="direct_bag_path" value="$(arg direct_bag_path)" />
+    <arg name="map_path" value="$(arg map_path)" />
+    <arg name="motion_query" value="$(arg motion_query)" />
+    <arg name="localization_overrides_file" value="$(arg localization_params)" />
+    <arg name="output_dir" value="$(arg output_dir)" />
+    <arg name="calibration_id" value="$(arg rig)" />
+    <arg name="use_sim_time" value="$(arg use_sim_time)" />
+  </include>
+</launch>

@@ -16,7 +16,50 @@
 #include <stdexcept>
 
 namespace sa_localization {
+namespace {
+// A gap wider than a complete query's diameter separates independent places.
+// Work on the original samples: a world-anchored voxel grid changes when the
+// same structure is translated by a nonintegral number of voxel cells.
+void localTargets(const Cloud& raw,const Config& cfg,std::vector<detail::LocalTarget>& targets) {
+  const size_t minimum=static_cast<size_t>(cfg.min_query_points);
+  if(raw.size()<minimum) return;
+  int axis=-1;
+  double gap=2.*cfg.query_radius;
+  float cut=0.f;
+  for(int dim=0;dim<3 && raw.size()>=2*minimum;++dim) {
+    std::vector<float> values;
+    values.reserve(raw.size());
+    for(const auto& p:raw) values.push_back(p.data[dim]);
+    std::sort(values.begin(),values.end());
+    for(size_t i=minimum;i<=values.size()-minimum;++i) {
+      const double separation=double(values[i])-values[i-1];
+      if(separation>gap) {gap=separation;axis=dim;cut=values[i];}
+    }
+  }
+  if(axis>=0) {
+    Cloud left,right;
+    for(const auto& p:raw) (p.data[axis]<cut?left:right).push_back(p);
+    localTargets(left,cfg,targets);
+    localTargets(right,cfg,targets);
+    return;
+  }
+  Eigen::Vector3d origin=Eigen::Vector3d::Zero();
+  for(const auto& p:raw) origin+=p.getVector3fMap().cast<double>();
+  origin/=double(raw.size());
+  Cloud local;
+  local.reserve(raw.size());
+  for(const auto& p:raw) {
+    pcl::PointXYZ q;
+    q.getVector3fMap()=(p.getVector3fMap().cast<double>()-origin).cast<float>();
+    local.push_back(q);
+  }
+  auto coarse=filteredCloud(filteredCloud(local,cfg.fine_resolution),cfg.kiss_resolution);
+  targets.push_back({Cloud::ConstPtr(new Cloud(std::move(coarse))),origin});
+}
+}
 void Config::validate() const {
+  if (!std::isfinite(tracking_support_seconds) || tracking_support_seconds < 0)
+    throw std::invalid_argument("invalid tracking support duration");
   const double positive[] = {map_sigma, kiss_resolution, fine_resolution, query_radius,
     tile_size, tile_stride, correspondence_distance, rmse_max, gravity_max_deg, observability_ratio,
     verify_translation, verify_rotation_deg, ambiguity_overlap, ambiguity_rmse, match_timeout,
@@ -30,7 +73,7 @@ void Config::validate() const {
   if (kiss_resolution < 0.005 || tile_size < tile_stride + 2 * query_radius || tile_size/tile_stride>4 ||
       overlap_min <= 0 || overlap_min > 1 || !std::isfinite(overlap_min) ||
       good_min_ratio > 1 || tracking_min_ratio > good_min_ratio || threads < 1 ||
-      min_inliers < 3 || min_query_points < min_inliers || max_attempts < 1 ||
+      min_inliers < 3 || min_query_points < min_inliers || max_attempts < 1 || whole_map_max_voxels < 0 ||
       stationary_frames < 2 || recovering_frames < 1 || max_lidar_buffer < 2 || max_imu_buffer < 2 ||
       tracking_min_matches < 1 || good_min_matches < tracking_min_matches ||
       frame_id.empty() || calibration_id.empty())
@@ -86,9 +129,15 @@ PriorMapManager::PriorMapManager(const Config& config, const MapMetadata& metada
   pcl::getMinMax3D(*cloud_, low, high);
   const Eigen::Vector3d min = low.getVector3fMap().cast<double>();
   const Eigen::Vector3d max = high.getVector3fMap().cast<double>();
-  if ((max - min).maxCoeff() <= config.tile_size) {
-    tiles_.push_back(Cloud::ConstPtr(new Cloud(filteredCloud(*cloud_, config.kiss_resolution))));
-    prepareFeatureIndex(config);
+  Cloud::Ptr coarse(new Cloud(filteredCloud(*cloud_, config.kiss_resolution)));
+  // A few distant returns can span hundreds of metres while the entire map
+  // still fits into one KISS search. Splitting it replicates dense regions in
+  // overlapping tiles and can exhaust the query deadline. Retain every point
+  // and the existing residual-footprint search for competing places.
+  if ((max - min).maxCoeff() <= config.tile_size ||
+      coarse->size() <= static_cast<size_t>(config.whole_map_max_voxels)) {
+    tiles_.push_back(coarse);
+    prepareFeatureIndex(config,config.whole_map_max_voxels>0 ? &input : nullptr);
     return;
   }
   // A grid cell is covered by every centre within query_radius of its boundary.
@@ -96,8 +145,7 @@ PriorMapManager::PriorMapManager(const Config& config, const MapMetadata& metada
   using Key = std::tuple<int, int, int>;
   std::map<Key, Cloud::Ptr> buckets;
   const double half = config.tile_size * 0.5;
-  const Cloud coarse=filteredCloud(*cloud_,config.kiss_resolution);
-  for (const auto& point : coarse) {
+  for (const auto& point : *coarse) {
     const Eigen::Vector3d p = point.getVector3fMap().cast<double>();
     Eigen::Array3i first = ((p.array() - half - min.array()) / config.tile_stride).ceil().cast<int>();
     Eigen::Array3i last = ((p.array() + half - min.array()) / config.tile_stride).floor().cast<int>();
@@ -116,19 +164,36 @@ PriorMapManager::PriorMapManager(const Config& config, const MapMetadata& metada
   if (tiles_.empty()) throw std::invalid_argument("no usable map tiles");
   prepareFeatureIndex(config);
 }
-void PriorMapManager::prepareFeatureIndex(const Config& config) {
+void PriorMapManager::prepareFeatureIndex(const Config& config,const Cloud* whole_input) {
   // Query-independent map preparation belongs to map loading. Bound its
   // threads too; the query's existing timeout still includes all query work.
   tbb::global_control limit(tbb::global_control::max_allowed_parallelism,config.threads);
   auto index=std::make_shared<detail::MapFeatureIndex>();index->resolution=config.kiss_resolution;
+  if(whole_input) {
+    Cloud finite;
+    finite.reserve(whole_input->size());
+    for(const auto& p:*whole_input) if(p.getVector3fMap().allFinite()) finite.push_back(p);
+    localTargets(finite,config,index->local_targets);
+    if(index->local_targets.size()>1) {
+      tiles_.clear();
+      for(const auto& local:index->local_targets) {
+        auto world=local.coarse->makeShared();
+        for(auto& point:*world)
+          point.getVector3fMap()=(point.getVector3fMap().cast<double>()+local.origin).cast<float>();
+        tiles_.push_back(world);
+      }
+    }
+  }
   index->tiles.resize(tiles_.size());
   using Clock=std::chrono::steady_clock;
   auto& timing=index->preparation;
   for(size_t tile=0;tile<tiles_.size();++tile)
     for(size_t level=0;level<detail::feature_scales.size();++level) {
       const auto start=Clock::now();
-      index->tiles[tile][level]=detail::extractFeatures(*tiles_[tile],
-          config.kiss_resolution*detail::feature_scales[level],3,config.descriptor_cache);
+      const double resolution=config.kiss_resolution*detail::feature_scales[level];
+      index->tiles[tile][level]=index->local_targets.size()>1 ?
+          detail::localTargetFeatures(index->local_targets[tile],resolution,3,config.descriptor_cache) :
+          detail::extractFeatures(*tiles_[tile],resolution,3,config.descriptor_cache);
       const auto extracted=Clock::now();
       ++timing.levels;
       timing.extraction_seconds+=std::chrono::duration<double>(extracted-start).count();

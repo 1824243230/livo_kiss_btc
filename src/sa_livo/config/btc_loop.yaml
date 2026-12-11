@@ -1,4 +1,13 @@
 loop_closure:
+  # Reset profile-specific settings when the same ROS master is reused.
+  max_anchor_distance_m: 0.
+  btc_similarity: -1.
+  btc_side_tolerance: -1.
+  btc_track_seconds: 0.
+  gravity_sigma_deg: 0.
+  dense_btc: false
+  btc_common_axes: false
+  dense_corner_proposals: false
   enabled: false
   queue_limit: 32
   submap_seconds: 1.0

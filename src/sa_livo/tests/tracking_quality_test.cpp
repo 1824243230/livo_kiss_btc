@@ -112,6 +112,50 @@ void observationTimers() {
   q.stamp=1.299;REQUIRE(monitor.update(q,state)==State::DEGRADED);
   q.stamp=1.3;REQUIRE(monitor.update(q,state)==State::LOST);
 }
+void disjointScanSectors() {
+  Config cfg;
+  cfg.tracking_support_seconds=.1;
+  auto sector=[](double begin,double end,int matches,int points) {
+    Quality q=healthy(end);
+    q.lidar_interval_start=begin;
+    q.matches=matches;
+    q.points=points;
+    return q;
+  };
+  const auto rich=sector(1.,1.025,80,100);
+  const auto sparse=sector(1.025,1.05,18,53);
+  TrackingQualityMonitor monitor(cfg);
+  REQUIRE(monitor.update(rich,State::TRACKING)==State::TRACKING);
+  REQUIRE(monitor.update(sparse,State::TRACKING)==State::TRACKING);
+  // The same 18 observations cannot be counted repeatedly to recover tracking.
+  monitor.reset();
+  REQUIRE(monitor.update(sparse,State::TRACKING)==State::DEGRADED);
+  for(int i=0;i<5;++i) REQUIRE(monitor.update(sparse,State::DEGRADED)==State::DEGRADED);
+  // A gap, overlapping interval or expired preceding sector gives no support.
+  for(const auto& next:{sector(1.04,1.06,18,53),sector(1.02,1.05,18,53),sector(1.025,1.13,18,53)}) {
+    monitor.reset();
+    REQUIRE(monitor.update(rich,State::TRACKING)==State::TRACKING);
+    REQUIRE(monitor.update(next,State::TRACKING)==State::DEGRADED);
+  }
+  // Current negative evidence revokes validity even within a healthy revolution.
+  auto empty=sparse;empty.matches=0;
+  auto one=sparse;one.matches=one.points=1;
+  auto poor=sparse;poor.matches=4;
+  auto failed=sparse;failed.solved=false;
+  auto residual=sparse;residual.raw_rms=1.;
+  auto uncertain=sparse;uncertain.position_variance=10.;
+  for(const auto& next:{empty,one,poor,failed,residual,uncertain}) {
+    monitor.reset();
+    REQUIRE(monitor.update(rich,State::TRACKING)==State::TRACKING);
+    REQUIRE(monitor.update(next,State::TRACKING)==State::DEGRADED);
+    REQUIRE(monitor.update(sector(1.05,1.075,18,53),State::DEGRADED)==State::DEGRADED);
+  }
+  // Full scans use their independent measurement counts, including during recovery.
+  monitor.reset();
+  REQUIRE(monitor.update(rich,State::TRACKING)==State::TRACKING);
+  auto full=sparse; full.lidar_interval_start=-1.;
+  REQUIRE(monitor.update(full,State::TRACKING)==State::DEGRADED);
+}
 }
 int main(int argc,char** argv) {
   return test_support::run(argc,argv,{
@@ -123,6 +167,7 @@ int main(int argc,char** argv) {
     {"TransientFailureRecovery",transient},
     {"RecoveryBadFrame",recoveryBad},
     {"CrossedResidualThresholds",crossedResidualThresholds},
-    {"ObservationTimers",observationTimers}
+    {"ObservationTimers",observationTimers},
+    {"DisjointScanSectors",disjointScanSectors}
   });
 }
