@@ -1,0 +1,148 @@
+--- a/src/sa_livo/src/map_evidence.cpp
++++ b/src/sa_livo/src/map_evidence.cpp
+@@ -75,9 +75,16 @@
+     end.near_hit=rays_.size();
+   }
+   const Vec u=(p-o)/d;
++  uint16_t direction[3];
++  for(int i=0;i<3;++i)
++    direction[i]=uint16_t(std::min(31.,std::ceil(31.*std::abs(u[i]))))<<(5*i);
+   for(double t=0;t<d-2*pitch;t+=pitch*.75) {
+     auto& c=cells_[key(grid(o+t*u))];
+     mark(c.free,c.empty);
++    for(int i=0;i<3;++i) {
++      const auto old=c.direction&(31<<(5*i));
++      if(old<direction[i])c.direction^=old^direction[i];
++    }
+   }
+ }
+ bool MapEvidence::touchesSurface(const Vec& point) const {
+@@ -100,8 +107,15 @@
+ // visibility by itself. Both z-buffer and reprojection checks still apply.
+ bool MapEvidence::sameSurfaceSide(const Vec& p,const Vec& origin,const Vec& observer) const {
+   if(!valid(p) || !valid(origin) || !valid(observer))return false;
++  Vec mean,normal;
++  if(!surfacePlane(p,mean,normal))return false;
++  const double a=normal.dot(origin-p-mean), b=normal.dot(observer-p-mean);
++  return std::min(std::abs(a),std::abs(b))>.15 && a*b>0.;
++}
++
++bool MapEvidence::surfacePlane(const Vec& p,Vec& mean,Vec& normal) const {
+   const auto cell=grid(p);
+-  Vec mean=Vec::Zero();
++  mean.setZero();
+   Eigen::Matrix3d scatter=Eigen::Matrix3d::Zero();
+   int count=0;
+   for(int x=-2;x<=2;++x)for(int y=-2;y<=2;++y)for(int z=-2;z<=2;++z) {
+@@ -125,10 +139,8 @@
+   if(fit.info()!=Eigen::Success)return false;
+   const auto& values=fit.eigenvalues();
+   if(values[1]<.01 || values[0]>.08*values[1] || values[0]>.0025)return false;
+-  const Vec normal=fit.eigenvectors().col(0);
+-  if(std::abs(normal.dot(mean))>.10)return false;
+-  const double a=normal.dot(origin-p-mean), b=normal.dot(observer-p-mean);
+-  return std::min(std::abs(a),std::abs(b))>.15 && a*b>0.;
++  normal=fit.eigenvectors().col(0);
++  return std::abs(normal.dot(mean))<=.10;
+ }
+ 
+ RayVote MapEvidence::probe(const Vec& o,const Vec& p,double tolerance,double* residual) const {
+@@ -138,9 +150,11 @@
+   const Vec u=(p-o)/d;
+   // A single early return occludes the endpoint but cannot by itself veto a pose.
+ 
++  bool mixed_occluder=false;
+   for(double s=0;s<d-tolerance;s+=pitch*.75) {
+     auto it=cells_.find(key(grid(o+s*u)));
+-    if(it==cells_.end() || !it->second.hit || it->second.empty) continue;
++    if(it==cells_.end() || !it->second.hit) continue;
++    if(it->second.empty) {mixed_occluder=true;continue;}
+     const auto& r=rays_[it->second.hit-1];
+     const Vec v=r.endpoint.cast<double>()-o;
+     if(v.dot(u)<=0 || v.dot(u)>=d-tolerance || v.cross(u).norm()>pitch) continue;
+@@ -163,6 +177,66 @@
+   auto cell=cells_.find(key(center));
+   if(cell!=cells_.end() && cell->second.empty && !cell->second.hit && best>tolerance)
+     return RayVote::Conflict;
++  // Recover only an otherwise unknown mixed endpoint. A mixed cell
++  // anywhere along the line of sight cannot establish visibility.
++  if(mixed_occluder || cell==cells_.end() || !cell->second.empty ||
++     !cell->second.solid || !cell->second.near_hit)return RayVote::Unknown;
++  // Even the least traversed coordinate must permit a grazing view.
++  Vec direction;
++  for(int i=0;i<3;++i)direction[i]=((cell->second.direction>>(5*i))&31)/31.;
++  if(direction.minCoeff()>.15)
++    return RayVote::Unknown;
++  Vec mean,normal;
++  if(!surfacePlane(p,mean,normal))return RayVote::Unknown;
++  if(normal.cwiseAbs().dot(direction)>.15)return RayVote::Unknown;
++  const double cosine=normal.dot(u);
++  const double limit=std::min(.10,tolerance);
++  if(std::abs(cosine)<.15 || std::abs(normal.dot(mean))>limit*std::abs(cosine))
++    return RayVote::Unknown;
++  const double side=normal.dot(o-p-mean);
++  if(std::abs(side)<=.15)return RayVote::Unknown;
++  const Ray* first=nullptr;
++  double error=0.;
++  // Two spatially separated scans must independently confirm both range
++  // and lateral position from the query side of the plane.
++  for(auto k=cell->second.near_hit;k;k=rays_[k-1].next_near) {
++    const auto& ray=rays_[k-1];
++    if(!ray.source.first)continue;
++    const Vec v=ray.endpoint.cast<double>()-p;
++    const Vec source=ray.origin.cast<double>();
++    const double source_side=normal.dot(source-p-mean);
++    if(source_side*side<=0. || std::abs(source_side)<=.15 ||
++       std::abs(normal.dot(v-mean))>.05 || std::abs(u.dot(v))>limit ||
++       v.squaredNorm()>std::min(pitch*pitch,tolerance*tolerance))continue;
++    if(!first) {first=&ray;error=v.norm();continue;}
++    if(first->source.first==ray.source.first ||
++       (first->origin.cast<double>()-source).squaredNorm()<.01)continue;
++    // A fixed ray step may skip a thin occluder or leave a blind
++    // interval just before the query endpoint. Visit every preceding
++    // voxel before promoting an unknown vote. Any earlier hit blocks.
++    auto current=grid(o);
++    Eigen::Vector3i step;
++    Vec next,delta;
++    for(int i=0;i<3;++i) {
++      step[i]=u[i]>0?1:-1;
++      const auto boundary=(current[i]+(step[i]>0))*pitch;
++      next[i]=u[i]==0.?std::numeric_limits<double>::infinity():(boundary-o[i])/u[i];
++      delta[i]=u[i]==0.?std::numeric_limits<double>::infinity():pitch/std::abs(u[i]);
++    }
++    for(int steps=(current-center).cwiseAbs().sum();steps>0;--steps) {
++      auto it=cells_.find(key(current));
++      if(it!=cells_.end() && it->second.hit)return RayVote::Unknown;
++      for(int i=0;i<3;++i)if(current[i]==center[i])next[i]=std::numeric_limits<double>::infinity();
++      Eigen::Index axis;
++      next.minCoeff(&axis);
++      if(!std::isfinite(next[axis]))return RayVote::Unknown;
++      current[axis]+=step[axis];
++      next[axis]+=delta[axis];
++    }
++    if(current!=center)return RayVote::Unknown;
++    if(residual)*residual=std::max(error,v.norm());
++    return RayVote::Support;
++  }
+   return RayVote::Unknown;
+ }
+ 
+--- a/src/sa_livo/include/map_evidence.h
++++ b/src/sa_livo/include/map_evidence.h
+@@ -29,12 +29,16 @@
+   const auto& observations() const {return observations_;}
+   size_t size() const {return rays_.size();}
+ private:
++  bool surfacePlane(const Vec& point,Vec& mean,Vec& normal) const;
+   void indexViews();
+   std::unordered_map<uint32_t,std::vector<uint32_t>> words_;
+   struct Ray {Eigen::Vector3f origin,endpoint;Id source;uint32_t next_near=0;};
+   struct Cell {
+     // 1-based representative rays. Distinct observations are saturated at two.
+     uint32_t hit=0,free=0,near_hit=0;
++    // Upper bounds on |direction| over *all* traversals, independent
++    // of insertion order. The on-disk ray bundle remains unchanged.
++    uint16_t direction=0;
+     bool solid=false,empty=false;
+   };
+   std::vector<Ray> rays_;

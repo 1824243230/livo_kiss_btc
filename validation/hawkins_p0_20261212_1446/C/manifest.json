@@ -1,0 +1,18 @@
+{
+  "stop_ns": 1517157350904154062,
+  "calibration_id": "hawkins_vlp16_mei",
+  "sha256": {
+    "bag": "fe0dce1a6737824d242f6582716de474aa9756ac9910d143b8cf7c2e9b9e0787",
+    "camera": "629401cfe77998498bae2e65ec553fd218fa546b202a3eb7fc1687df4ce457d9",
+    "mask": "2887ea42649b015576f467cc25b34507be4450fc6ef39421e254c745a6fe5723",
+    "sensor": "6c3f78b79b96b4c795eb61938fec0b31cb18bf11554c9fce600a09887e205b5a",
+    "trajectory": "8ccf7c241c3c36680d8983e1b082d1a20104751241420cf8411ddb10deb7b287",
+    "observations": "62554fa2a2e096def8afc1b834d53bc6eccb54d614c0852667d1a3951767c102"
+  },
+  "bag": "/home/hyh/salivov1/validation/hawkins_v2/input/outbound.bag",
+  "camera": "/home/hyh/salivov1/validation/hawkins_v2/camera.yaml",
+  "mask": "/home/hyh/salivov1/validation/hawkins_v2/input/valid_mask.png",
+  "sensor": "/home/hyh/salivov1/validation/hawkins_p0_20261212_1446/B/sensor.yaml",
+  "trajectory": "/home/hyh/salivov1/validation/hawkins_p0_20261212_1446/B/mapping/raw_trajectory.tum",
+  "observations": "/home/hyh/salivov1/validation/hawkins_p0_20261212_1446/B/mapping/observations.csv"
+}

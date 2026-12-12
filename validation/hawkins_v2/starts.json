@@ -1,0 +1,100 @@
+{
+  "gt_origin_ns": 1517157219794140100,
+  "turn_s": 131.110013962,
+  "return_start_s": 134,
+  "min_followup_s": 36,
+  "time_basis": "Seconds relative to the first GT timestamp. Start is the first scan header.",
+  "method": "Use full windows from the first scan header to the scan end at least 1 s after the first scan end. GT positions use linear interpolation and rotations SLERP at all GT samples and scan ends. Use vector standard deviations of all IMU samples. Require >=180 IMU/s, max IMU gap 50 ms and max scan gap 200 ms. Eligible starts stay within 8 m of outbound GT before the turn. Merge overlapping windows and take the earliest start in each. No scan registration performed.",
+  "thresholds": {
+    "stationary_seconds": 1.0,
+    "stationary_frames": 5,
+    "stationary_translation": 0.05,
+    "stationary_rotation_deg": 1.0,
+    "gyro_max": 0.05,
+    "gyro_std_max": 0.01,
+    "acc_std_max": 0.15
+  },
+  "windows_checked": 1429,
+  "gt_intervals": [
+    {
+      "start_s": 146.944062949,
+      "end_s": 148.154299334,
+      "windows": 2,
+      "min_gyro_std": 0.0192150120931192,
+      "min_acc_std": 0.1892677378017117,
+      "imu_ok_windows": 0,
+      "followup_ok_windows": 2
+    },
+    {
+      "start_s": 189.605230809,
+      "end_s": 191.622298316,
+      "windows": 10,
+      "min_gyro_std": 0.0018060471134451865,
+      "min_acc_std": 0.026790379220478576,
+      "imu_ok_windows": 6,
+      "followup_ok_windows": 10
+    },
+    {
+      "start_s": 195.353886843,
+      "end_s": 198.477745526,
+      "windows": 21,
+      "min_gyro_std": 0.05904716980751077,
+      "min_acc_std": 0.5936877318799084,
+      "imu_ok_windows": 0,
+      "followup_ok_windows": 21
+    },
+    {
+      "start_s": 201.102603913,
+      "end_s": 202.51450117,
+      "windows": 4,
+      "min_gyro_std": 0.03774752075745424,
+      "min_acc_std": 0.4197542697875681,
+      "imu_ok_windows": 0,
+      "followup_ok_windows": 4
+    },
+    {
+      "start_s": 274.524191857,
+      "end_s": 279.163489179,
+      "windows": 27,
+      "min_gyro_std": 0.027551267739046658,
+      "min_acc_std": 0.33387226291430366,
+      "imu_ok_windows": 0,
+      "followup_ok_windows": 0
+    }
+  ],
+  "imu_intervals": [
+    {
+      "start_s": 189.806950808,
+      "end_s": 191.420578316,
+      "windows": 6
+    }
+  ],
+  "joint_intervals": [
+    {
+      "start_s": 189.806950808,
+      "end_s": 191.420578316,
+      "windows": 6
+    }
+  ],
+  "eligible_windows": 6,
+  "starts": [
+    {
+      "id": "static_0",
+      "start_s": 189.806950808,
+      "end_s": 190.916329221,
+      "start_ns": 1517157409601090908,
+      "followup_s": 89.356559038,
+      "scan_count": 11,
+      "imu_count": 222,
+      "max_position_delta_m": 0.020814510563549507,
+      "max_rotation_delta_deg": 0.17140374008128248,
+      "max_distance_to_outbound_m": 0.6439913734289976,
+      "mean_gyro_norm": 0.0010552806728883145,
+      "gyro_std": 0.006008278085175584,
+      "acc_std": 0.09756251299628634,
+      "gt_ok": true,
+      "imu_ok": true
+    }
+  ],
+  "enough_for_three_starts": false
+}

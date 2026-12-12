@@ -1,4 +1,30 @@
+#include "localization_fixture.h"
+namespace sa_localization {
+struct EvidenceFixture {
+  static std::mutex& refinement(const PriorMapManager& map) {return map.refinement_mutex_;}
+  static void test() {
+    auto cfg=fixture::config();
+    cfg.motion_query=cfg.multi_hypothesis_en=cfg.direction_check_en=true;
+    RelocalizationManager manager(cfg,fixture::map(),Eigen::Matrix3d::Identity());
+    auto p=fixture::packet(10.,fixture::cloud("query"));
+    p.scan_id=9980000000;
+    for(auto& im:p.imu)im.gyro.z()=1.;
+    p.point_time_from_end.assign(p.cloud.size(),-.02f);
+    Eigen::Vector3d zero=Eigen::Vector3d::Zero(),point(32.,0.,0.);
+    p.independent={{p.scan_id,1,9.99,zero,point},{p.scan_id,1,9.99,zero,point},{p.scan_id,4,10.1,zero,point},
+                   {p.scan_id,5,9.9,zero,point},{p.scan_id+1,6,9.99,zero,point}};
+    Eigen::Isometry3d prediction;
+    REQUIRE(manager.integrateScan(p,prediction));
+    REQUIRE(p.independent.size()==1);
+    REQUIRE((p.independent[0].point-Eigen::AngleAxisd(-.01,Eigen::Vector3d::UnitZ())*point).norm()<1e-7);
+    REQUIRE(p.independent[0].origin.isZero());
+    p.imu.front().stamp-=.25;
+    REQUIRE(!manager.integrateScan(p,prediction));
+  }
+};
+}
 #include "mapper_fixture.h"
+#include "async_verification.h"
 #include <opencv2/imgcodecs.hpp>
 #include <tf2_msgs/TFMessage.h>
 #include <rosbag/bag.h>
@@ -7,6 +33,41 @@
 #include <unistd.h>
 
 namespace {
+void SplitBeforeFiltering() {
+  Preprocess pre;
+  pre.set(false,VELO16,2.,3);
+  pre.N_SCANS=16;pre.SCAN_RATE=10;pre.blind_sqr=4;pre.max_range=150;
+  pcl::PointCloud<velodyne_ros::Point> raw;
+  for(float x:{5.f,20.f,21.f,22.f,40.f,41.f,15.f,30.f,60.f,3.f}) {
+    velodyne_ros::Point p{};
+    p.x=x;p.y=p.z=0;p.intensity=1;p.ring=1;p.time=.01f*raw.size();
+    raw.push_back(p);
+  }
+  raw[7].ring=16;raw[8].time=-1;
+  auto msg=boost::make_shared<sensor_msgs::PointCloud2>();
+  pcl::toROSMsg(raw,*msg);
+  msg->header.stamp=ros::Time(1517157300,123456789);
+  auto bytes=msg->data;
+  PointCloudXYZI::Ptr before(new PointCloudXYZI),after(new PointCloudXYZI);
+  pre.process(msg,before);
+  std::vector<sa_localization::IndependentEcho> independent;
+  pre.process(msg,after,&independent);
+  REQUIRE(before->size()==4 && after->size()==4 && msg->data==bytes);
+  for(size_t i=0;i<before->size();i++) {
+    const auto& p=before->at(i);const auto& q=after->at(i);
+    REQUIRE(p.x==raw[3*i].x && p.x==q.x && p.y==q.y && p.z==q.z &&
+            p.intensity==q.intensity && p.curvature==q.curvature);
+  }
+  REQUIRE(independent.size()==4);
+  for(auto& e:independent) {
+    REQUIRE(e.scan_id==msg->header.stamp.toNSec() && e.index%3 && e.point.x()==raw.at(e.index).x);
+    REQUIRE(std::abs(e.stamp-msg->header.stamp.toSec()-raw[e.index].time)<3e-7);
+  }
+  pre.point_filter_num=1;
+  pre.process(msg,after,&independent);
+  REQUIRE(independent.empty());
+  sa_localization::EvidenceFixture::test();
+}
 sensor_msgs::Image::Ptr imageAt(double stamp) {
   auto image=boost::make_shared<sensor_msgs::Image>();
   image->header.stamp.fromSec(stamp);image->height=8;image->width=8;
@@ -134,6 +195,113 @@ void processedProgress() {
   REQUIRE(!messages.back().valid && mapper->localization_->quality().stamp==0.);
   consume(2.);REQUIRE(messages.back().epoch==1);
 }
+void FreshQueueLog() {
+  const auto folder=fixture::output("queue_startup")/"new"/"session";
+  auto start=[&]() {
+    auto mapper=makeTestMapper();
+    auto& cfg=mapper->localization_config_;
+    cfg=fixture::config();
+    cfg.enabled=true;
+    cfg.map_path=(fixture::directory()/"observable.pcd").string();
+    cfg.metadata_path=cfg.map_path+".yaml";
+    cfg.query_record_dir=folder.string();
+    mapper->initializeLocalization();
+  };
+  REQUIRE(!std::filesystem::exists(folder));
+  start();
+  const auto file=folder/"sensor_queues.csv";
+  REQUIRE(std::filesystem::file_size(file)>0);
+  const auto bytes=std::filesystem::file_size(file);
+  bool refused=false;
+  try {start();} catch(const std::runtime_error& e) {refused=std::string(e.what())=="queue log exists";}
+  REQUIRE(refused && std::filesystem::file_size(file)==bytes);
+}
+void FullScanWithOriginalSearch() {
+  using namespace sa_localization;
+  Config invalid;
+  invalid.cross_view_en=true;
+  bool rejected=false;
+  try { invalid.validate(); } catch(const std::invalid_argument&) { rejected=true; }
+  REQUIRE(rejected);
+  invalid=Config();
+  invalid.direction_check_en=true;
+  rejected=false;
+  try { invalid.validate(); } catch(const std::invalid_argument&) { rejected=true; }
+  REQUIRE(rejected);
+  ScopedTestClock restore;
+  for(bool full:{true,false,true}) {
+    auto m=makeTestMapper();
+    auto& cfg=m->localization_config_;
+    REQUIRE(!cfg.multi_hypothesis_en && !cfg.async_verify_en && !cfg.cross_view_en &&
+            !cfg.direction_check_en && !cfg.full_scan_quality_en);
+    cfg.full_scan_quality_en=full;
+    enableLocalization(*m);
+    cfg.validate();
+    auto& loc=*m->localization_;
+    loc.committed(10.);
+    for(int i=0;i<=10;++i) {
+      auto q=goodQuality(10.1+.1*i);
+      q.scans.push_back({10000000000ULL+100000000ULL*i,800,200,.03});
+      loc.updateQuality(q);
+      if(i<10) REQUIRE(!loc.valid());
+    }
+    REQUIRE(loc.valid());
+    auto bad=goodQuality(11.1);
+    bad.solved=false;
+    loc.updateQuality(bad);
+    REQUIRE(!loc.valid() && !m->localizationOutputAllowed());
+  }
+}
+void ImmediateRevocationAndRecovery() {
+  using namespace sa_localization;
+  auto m=makeTestMapper();
+  ScopedTestClock restore;
+  m->localization_config_.full_scan_quality_en=true;
+  enableLocalization(*m);
+  auto& loc=*m->localization_;
+  auto full=[](double t) {
+    auto q=goodQuality(t);
+    q.scans.push_back({uint64_t((t-.1)*1e9),200,100,.05});
+    return q;
+  };
+  loc.committed(10.);
+  for(int i=0;i<10;++i) {
+    loc.updateQuality(full(10.1+i*.1));
+    REQUIRE(!loc.valid());
+  }
+  loc.updateQuality(full(11.1)); REQUIRE(loc.valid());
+  ros::Time::setNow(ros::Time(11.12));
+  REQUIRE(m->localizationOutputAllowed());
+  ros::Time::setNow(ros::Time(11.36));
+  REQUIRE(!m->localizationOutputAllowed());
+  auto bad=goodQuality(11.13);
+  bad.solved=false;
+  loc.updateQuality(bad);
+  REQUIRE(!loc.valid() && !m->localizationOutputAllowed());
+  for(int i=0;i<5;++i) {
+    loc.updateQuality(full(11.2+i*.1));
+    REQUIRE(!loc.valid());
+  }
+  loc.updateQuality(full(11.7)); REQUIRE(loc.valid());
+  bad=goodQuality(11.72); bad.position_variance=100.;
+  loc.updateQuality(bad); REQUIRE(!loc.valid());
+  loc.updateQuality(full(11.6)); REQUIRE(!loc.valid() && loc.state()==State::LOST);
+  for(auto reason:{"invalid_prior","invalid_update"}) {
+    auto m2=makeTestMapper();
+    m2->localization_config_.full_scan_quality_en=true;
+    enableLocalization(*m2);
+    auto& tracking=*m2->localization_;
+    tracking.committed(20.);
+    for(int i=1;i<=11;++i) tracking.updateQuality(full(20.+.1*i));
+    ros::Time::setNow(ros::Time(21.11));
+    REQUIRE(tracking.valid() && m2->localizationOutputAllowed());
+    m2->voxelmap_manager->config_setting_.observability_en_=true;
+    m2->voxelmap_manager->rejectEstimate(reason);
+    REQUIRE(!m2->commitEstimate());
+    REQUIRE(!m2->localizationOutputAllowed() && !tracking.valid());
+    REQUIRE(!m2->ekf_finish_once && m2->prop_imu_buffer.empty());
+  }
+}
 void outputGates(bool test_bad_payload = false) {
   auto mapper=makeTestMapper();enableLocalization(*mapper);
   ScopedTestClock clock;
@@ -220,6 +388,127 @@ sensor_msgs::Imu::Ptr imuSample(double stamp)
   return sample;
 }
 
+void FullScanAcrossCameraCuts() {
+  using namespace sa_localization;
+  // Four organized rings. The first quarter of each ring sees no map.
+  // A second pass over eight columns revisits cells across camera cuts.
+  PointCloudXYZI::Ptr raw(new PointCloudXYZI);
+  for(int ring=0;ring<4;++ring) for(int column=0;column<32;++column) {
+    PointType p{};
+    p.x=(column<8?30.f:0.f)+.0625f+.125f*(column%16);
+    p.y=.0625f+.125f*ring;
+    p.z=1.25f+(1+column%2)/512.f;
+    p.curvature=column*1000.f/256.f;
+    p.intensity=raw->size();
+    raw->push_back(p);
+  }
+  std::vector<V3D> plane;
+  for(int i=0;i<64;++i) for(int j=0;j<16;++j)
+    plane.emplace_back((i+.5)/32.,(j+.5)/32.,1.25);
+  auto run=[&](const std::vector<int>& cuts) {
+    auto m=makeTestMapper();
+    m->localization_config_.full_scan_quality_en=true;
+    enableLocalization(*m);
+    m->slam_mode_=LIVO;m->img_rate_hz=0;m->img_time_offset=m->exposure_time_init=0.;
+    m->startup_warmup_s_=m->sync_lookahead_s_=0.;
+    m->filter_size_surf_min=.1;
+    auto& map=*m->voxelmap_manager;
+    map.config_setting_.max_voxel_size_=.5;
+    map.config_setting_.adaptive_support_en_=false;
+    map.config_setting_.multi_scale_en_=false;
+    map.loadPriorMap(plane,.01);
+    // A later scan provides lookahead. It must contribute no support.
+    for(double stamp:{10.,10.25}) {
+      m->lid_raw_data_buffer.push_back(raw);
+      m->lid_header_time_buffer.push_back(stamp);
+      m->scan_source_ns_[stamp]=ros::Time(stamp).toNSec();
+    }
+    m->first_lidar_header_time_=10.;m->last_timestamp_lidar=10.25;
+    for(int i=1;i<=65;++i)m->imu_buffer.push_back(imuSample(10.+i/512.));
+    m->last_timestamp_imu=10.+65./512.;
+    m->_state.gravity.z()=-G_m_s2;
+    m->p_imu->resetForRelocalization(10.,imuSample(10.),m->_state,V3D(0,0,G_m_s2));
+    auto& measures=m->LidarMeasures;
+    measures.last_lio_update_time=10.;
+    int previous=0;
+    std::vector<ScanSupport> complete;
+    for(int cut:cuts) {
+      const double t=10.+cut/256.;
+      sendImage(*m,t,0);
+      REQUIRE(m->sync_packages(measures) && measures.lio_vio_flg==LIO);
+      REQUIRE(measures.measures.back().lio_time==t);
+      REQUIRE(m->processImu()==ImuProcess::Result::Propagated);
+      REQUIRE(m->sync_packages(measures) && measures.lio_vio_flg==VIO);
+      REQUIRE(measures.measures.back().vio_time==t);
+      REQUIRE(m->quality_points_.size()==size_t(4*(cut-previous)));
+      REQUIRE(m->feats_undistort->size()==m->quality_points_.size());
+      for(size_t i=0;i<m->quality_points_.size();++i) {
+        const auto [id,index]=m->quality_points_[i];
+        REQUIRE(id==10000000000ULL && index==size_t((*m->feats_undistort)[i].intensity));
+        REQUIRE(int(index%32)>=previous && int(index%32)<cut);
+      }
+      auto q=goodQuality(t);
+      m->completeScanQuality(q);
+      REQUIRE(q.scans.size()==size_t(cut==32));
+      complete.insert(complete.end(),q.scans.begin(),q.scans.end());
+      previous=cut;
+    }
+    REQUIRE(complete.size()==1 && complete[0].id==10000000000ULL);
+    REQUIRE(complete[0].points==96);
+    // Plane association has finite support. At most 64 cells are on the
+    // plane, and the two known residual magnitudes bracket its RMS.
+    REQUIRE(complete[0].matches>=50 && complete[0].matches<=64);
+    REQUIRE(complete[0].rms>1./512. && complete[0].rms<2./512.);
+    return complete[0];
+  };
+  const auto whole=run({32});
+  const auto a=run({8,16,24,32});
+  const auto b=run({3,13,29,32});
+  REQUIRE(whole.id==a.id && whole.points==a.points && whole.matches==a.matches);
+  REQUIRE(std::abs(whole.rms-a.rms)<1e-9);
+  REQUIRE(a.id==b.id && a.points==b.points && a.matches==b.matches);
+  REQUIRE(std::abs(a.rms-b.rms)<1e-9);
+}
+
+void RetainVerifiedQueryImages() {
+  auto mapper=makeTestMapper();
+  auto& cfg=mapper->localization_config_;
+  cfg.multi_hypothesis_en=true;cfg.query_image_capacity=2;cfg.query_image_seconds=.12;
+  enableLocalization(*mapper);
+  mapper->img_rate_hz=0;
+  mapper->img_time_offset=.025;mapper->exposure_time_init=.005;
+  mapper->direct_bag_path_="query-clock-test";
+  auto inject=[&](double t) {
+    PointCloudXYZI::Ptr scan(new PointCloudXYZI);
+    for(auto& x:mapper->prior_map_->cloud()) {
+      PointType p;p.x=x.x;p.y=x.y;p.z=x.z;p.curvature=0;scan->push_back(p);
+    }
+    mapper->lid_raw_data_buffer.push_back(scan);mapper->lid_header_time_buffer.push_back(t);
+    for(double dt:{-.02,-.01,0.})mapper->imu_buffer.push_back(imuSample(t+dt));
+    mapper->last_timestamp_lidar=mapper->last_timestamp_imu=t;
+    REQUIRE(mapper->processLocalization());
+  };
+  for(double stamp:{99.81,99.88,99.93,99.96,99.99})sendImage(*mapper,stamp,0);
+  inject(100.);
+  const auto& images=mapper->localization_->retainedImages();
+  REQUIRE(images.size()==2 && mapper->img_buffer.size()==1);
+  auto retained=images.back();
+  REQUIRE(retained.header_ns==99960000000LL && retained.correction_ns==30000000);
+  REQUIRE(std::abs(retained.stamp-99.99)<1e-7 && retained.pixels->at<cv::Vec3b>(0,0)[1]==127);
+  REQUIRE(retained.calibration_id==cfg.calibration_id && retained.camera==0);
+  const auto id=mapper->localization_->querySession();
+  std_srvs::Trigger::Request request;std_srvs::Trigger::Response response;
+  REQUIRE(mapper->requestRelocalization(request,response));
+  REQUIRE(images.empty() && mapper->img_buffer.empty() && mapper->localization_->querySession()!=id);
+  REQUIRE(retained.pixels->at<cv::Vec3b>(0,0)[1]==127);
+  REQUIRE(!sa_localization::usableImage(retained,cfg,100.,-1.,id+1));
+  REQUIRE(!sa_localization::usableImage(retained,cfg,100.5,-1.,id));
+  REQUIRE(!sa_localization::usableImage(retained,cfg,99.98,-1.,id));
+  REQUIRE(!sa_localization::usableImage(retained,cfg,100.,99.995,id));
+  REQUIRE(sa_localization::usableImage(retained,cfg,100.,99.,id));
+  retained.calibration_id="wrong";
+  REQUIRE(!sa_localization::usableImage(retained,cfg,100.,99.,id));
+}
 void imuInputAdmission()
 {
   auto mapper=makeTestMapper();
@@ -482,12 +771,19 @@ int main(int argc,char** argv) {
     for (const auto &test : regressions)
       if (test.first==argv[2]) return test_support::run(argc,argv,{test});
   return test_support::run(argc,argv,{
+    {"SlowVerificationDoesNotBlock",SlowVerificationDoesNotBlock},
+    {"SplitBeforeFiltering",SplitBeforeFiltering},
+    {"RetainVerifiedQueryImages",RetainVerifiedQueryImages},
     {"ClockRollbackAllImageInputs",rollback},
     {"DuplicateAndSameSlotDropped",duplicates},
     {"RelocalizeKeepsImageThrottle",requestKeepsThrottle},
     {"InFlightImageDiscardedOnReset",inFlightRollback},
     {"RecoveryBlocksPose",[] { outputGates(); }},
     {"CriticalQualityBlocksEveryPoseOutput",[] { outputGates(); }},
+    {"ImmediateRevocationAndRecovery",ImmediateRevocationAndRecovery},
+    {"FreshQueueLog",FreshQueueLog},
+    {"FullScanWithOriginalSearch",FullScanWithOriginalSearch},
+    {"FullScanAcrossCameraCuts",FullScanAcrossCameraCuts},
     {"ProcessedProgressPublished",processedProgress}
   });
 }

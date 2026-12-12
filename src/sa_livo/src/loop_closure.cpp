@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 #include <chrono>
+#include <algorithm>
 #include <cstdlib>
 
 namespace sa_loop {
@@ -33,6 +34,8 @@ void require(bool condition,const std::string &message){if(!condition) throw std
 LoopConfig loadLoopConfig(const ros::NodeHandle &node,const std::string &out,bool offline) {
   LoopConfig c;c.output_dir=out;c.offline=offline;
   node.param("loop_closure/enabled",c.enabled,false);
+  node.param("loop_closure/btc_enabled",c.btc_enabled,true);
+  node.param("loop_closure/multi_source_en",c.multi_source_en,false);
   node.param("loop_closure/btc_config",c.btc_config,std::string());
   node.param("loop_closure/queue_limit",c.queue_limit,32);
   node.param("loop_closure/submap_seconds",c.submap_seconds,1.0);
@@ -45,6 +48,8 @@ LoopConfig loadLoopConfig(const ros::NodeHandle &node,const std::string &out,boo
   node.param("loop_closure/consistency_distance",c.consistency_distance,.5);
   node.param("loop_closure/consistency_angle_deg",c.consistency_angle_deg,5.0);
   node.param("loop_closure/max_anchor_distance_m",c.max_anchor_distance_m,0.);
+  node.param("loop_closure/proximity_radius_m",c.proximity_radius_m,0.);
+  require(std::isfinite(c.proximity_radius_m) && c.proximity_radius_m>=0., "Invalid loop proximity radius");
   require(std::isfinite(c.max_anchor_distance_m) && c.max_anchor_distance_m>=0.,
           "Invalid loop anchor distance");
   node.param("loop_closure/btc_similarity",c.btc_similarity,-1.);
@@ -72,7 +77,7 @@ LoopConfig loadLoopConfig(const ros::NodeHandle &node,const std::string &out,boo
   require(c.min_triangles>=3 && c.min_btc_score>=0 && c.min_btc_score<=1 &&
       c.verification.min_overlap>0 && c.verification.min_overlap<=1 &&
       c.verification.min_eigen_ratio>0 && c.verification.min_eigen_ratio<1,"Invalid loop validation threshold");
-  if(c.enabled) require(!c.btc_config.empty(),"loop_closure/btc_config is required");
+  if(c.enabled && c.btc_enabled) require(!c.btc_config.empty(),"loop_closure/btc_config is required");
   return c;
 }
 struct LoopClosureBackend::Impl {
@@ -94,8 +99,9 @@ struct LoopClosureBackend::Impl {
     Pose anchor;
     Matrix6 covariance;
     AnchorClock clock;
-    size_t missing_frames=0;
+    size_t missing_frames=0, withheld_frames=0;
     Cloud::Ptr cloud;
+    std::vector<int64_t> scan_ids;
   };
   struct FrameEvent {
     Frame frame;
@@ -113,13 +119,26 @@ struct LoopClosureBackend::Impl {
   Matrix6 previous_cov=Matrix6::Identity();
   AnchorClock anchor_clock{-1,0,true};
   std::vector<AnchorClock> anchor_clocks;
+  struct Evidence {
+    bool btc=false,nearest=false,geometry3d=false,tracking=false,geometry_verified=false;
+    size_t forward_cells=0,reverse_cells=0;
+    bool independent_verified=false;
+  };
   struct Pending {int source=-1,target=-1;Pose correction=Pose::Identity();GraphEdge edge;
-    double score=0;size_t triangles=0;Verification verification;};
+    double score=0;size_t triangles=0;Verification verification;
+    Evidence evidence;
+    LoopSupport support;
+  };
+  std::vector<std::vector<int64_t>> scan_ids;
+  std::vector<GraphEdge> measured_loops;
+  std::vector<LoopSupport> measured_support;
+  std::vector<std::vector<SupportBlock>> occupancy;
+
   std::vector<Pending> pending;
   Pending last_descriptor;
 
   std::string retrieval_mode="original";
-  size_t accepted=0,rejected=0,skipped=0,max_queue=0;
+  size_t accepted=0,rejected=0,skipped=0,withheld=0,max_queue=0;
   std::mutex mutex;std::condition_variable condition;
   std::deque<ClosedSubmap> queue;
   bool stopping=false;
@@ -160,7 +179,10 @@ struct LoopClosureBackend::Impl {
       ros::NodeHandle("~").param("evaluation/independent_nearest",independent_nearest,false);
       require(weak_budget>=0 && weak_budget<=2,"invalid weak BTC budget");
     }
-    std::string file=cfg.btc_config;ConfigSetting settings;load_config_setting(file,settings);
+    require(!cfg.multi_source_en || edge_weighting.empty(),
+            "Frozen graph weighting cannot replace multi-source support checks");
+    std::string file=cfg.btc_config;ConfigSetting settings;
+    if(cfg.btc_enabled) load_config_setting(file,settings);
     if(!accuracy_graph) {
       if(cfg.btc_similarity>0) settings.similarity_threshold_=cfg.btc_similarity;
       if(cfg.btc_side_tolerance>0) settings.rough_dis_threshold_=cfg.btc_side_tolerance;
@@ -185,7 +207,7 @@ struct LoopClosureBackend::Impl {
       candidate_trials<<"source,target,rank,weak,distinct_corners,seed_method,seed_x,seed_y,seed_z,seed_qx,seed_qy,seed_qz,seed_qw,decision,icp_passes\n"<<std::setprecision(17);
     }
     if(!loops || !timings || !online || !selections) throw std::runtime_error("Cannot open backend outputs");
-    loops<<"source,target,timestamp,btc_score,triangles,overlap_forward,overlap_reverse,rmse,eigen_ratio,accepted,reason\n";
+    loops<<"source,target,timestamp,btc_score,triangles,overlap_forward,overlap_reverse,rmse,eigen_ratio,accepted,btc,nearest,geometry3d,btc_tracking,geometry_verified,forward_cells,reverse_cells,independent_verified,reason\n";
     timings<<"submap,timestamp,extraction_ms,query_ms,verification_ms,optimization_ms,queue,skipped_frames\n";
     ros::NodeHandle nh(node);
     path_pub=nh.advertise<nav_msgs::Path>("/loop_closure/path",1,true);
@@ -208,22 +230,99 @@ struct LoopClosureBackend::Impl {
     if(pcl::io::loadPCDFile(clouds.at(id),*cloud)<0) throw std::runtime_error("Cannot read submap");
     return cloud;
   }
-  void logLoop(int i,int j,double score,size_t triangles,const Verification &v,bool pass,const std::string &reason) {
+  void logLoop(int i,int j,double score,size_t triangles,const Verification &v,bool pass,const std::string &reason,const Evidence& e) {
     loops<<std::setprecision(12)<<i<<','<<j<<','<<graph.nodes.at(i).stamp<<','<<score<<','<<triangles<<','
-        <<v.overlap_forward<<','<<v.overlap_reverse<<','<<v.rmse<<','<<v.eigen_ratio<<','<<pass<<','<<reason<<'\n';
+        <<v.overlap_forward<<','<<v.overlap_reverse<<','<<v.rmse<<','<<v.eigen_ratio<<','<<pass<<','
+        <<e.btc<<','<<e.nearest<<','<<e.geometry3d<<','<<e.tracking<<','<<e.geometry_verified<<','
+        <<e.forward_cells<<','<<e.reverse_cells<<','<<e.independent_verified<<','<<reason<<'\n';
     if(!pass) ++rejected;
   }
+  // Compare occupied 1 m cubes in a common orientation, without using the
+  // estimated positions to rank or exclude places. The winning voxel overlap
+  // proposes coincident origins. Dense registration must measure the offset.
+  void proposeGeometry(int id,const Cloud& cloud,std::vector<BtcCandidate>& candidates) {
+    const auto& query=graph.nodes.at(id);
+    occupancy.emplace_back();
+    auto& key=occupancy.back();
+    for(const auto& point:cloud) {
+      const Eigen::Vector3d p=query.raw.linear()*point.getVector3fMap().cast<double>();
+      if(!p.allFinite() || p.cwiseAbs().maxCoeff()>1e9) continue;
+      key.push_back({int64_t(std::floor(p.x())),int64_t(std::floor(p.y())),int64_t(std::floor(p.z()))});
+    }
+    std::sort(key.begin(),key.end());
+    key.erase(std::unique(key.begin(),key.end()),key.end());
+    if(key.empty()) return;
+    double best=0.;
+    int target=-1;
+    for(int j=0;j<id;++j) {
+      if(query.stamp-graph.nodes[j].stamp<cfg.exclusion_seconds || !anchor_clocks[j].complete) continue;
+      const auto& historical=occupancy[j];
+      size_t overlap=0;
+      auto a=key.begin();
+      auto b=historical.begin();
+      while(a!=key.end() && b!=historical.end()) {
+        if(*a<*b) ++a;
+        else if(*b<*a) ++b;
+        else {++overlap;++a;++b;}
+      }
+      double score=2.*overlap/(key.size()+historical.size());
+      if(score>=cfg.verification.min_overlap && score>best) {target=j;best=score;}
+    }
+    if(target<0) return;
+    BtcCandidate proposal;
+    proposal.target=target;
+    proposal.seed_method="occupancy_3d";
+    proposal.transform.second=graph.nodes[target].raw.linear().transpose()*query.raw.linear();
+    candidates.push_back(std::move(proposal));
+  }
+
+  // In normalized common coordinates, one voxel of systematic uncertainty
+  // contributes at most the inverse variance of a uniform quantization error.
+  double informationCap() const {return 12./(cfg.voxel*cfg.voxel);}
+
+  // Each solve starts from the unscaled evidence, so adding a loop never
+  // shrinks earlier measurements twice. Failed solves leave the graph intact.
+  bool commitLoops(const std::vector<const Pending*>& additions) {
+    PoseGraph trial=graph;
+    for(auto* p:additions) {
+      trial.edges.push_back(p->edge);
+      if(cfg.multi_source_en) {
+        measured_loops.push_back(p->edge);
+        measured_support.push_back(p->support);
+      }
+    }
+    if(cfg.multi_source_en) {
+      const auto info=limitLoopInformation(measured_loops,trial.nodes,measured_support,
+          cfg.verification.rotation_length,informationCap());
+      size_t i=0;
+      for(auto& edge:trial.edges) if(edge.loop) edge.information=info.at(i++);
+    }
+    if(trial.optimize(gravity_direction,gravity_sigma_rad)) {
+      graph=std::move(trial);
+      return true;
+    }
+    if(cfg.multi_source_en) {
+      measured_loops.resize(measured_loops.size()-additions.size());
+      measured_support.resize(measured_support.size()-additions.size());
+    }
+    return false;
+  }
+
   void processSubmap(const Submap& submap) {
     const double anchor_time=submap.stamp;
     const Pose& anchor=submap.anchor;
     const Matrix6& anchor_cov=submap.covariance;
-    const bool submap_dropped=submap.missing_frames!=0;
+    const bool withheld_only=submap.withheld_frames && submap.cloud->empty();
+    const bool submap_dropped=submap.missing_frames!=0 || withheld_only;
+    withheld+=submap.withheld_frames;
     skipped+=submap.missing_frames;
     const int id=graph.nodes.size();
     Pose optimized=graph.nodes.empty()?anchor:graph.nodes.back().optimized*graph.nodes.back().raw.inverse()*anchor;
     graph.nodes.push_back({anchor_time,anchor,optimized});
     if(submap_dropped) last_descriptor.source=-1;
     anchor_clocks.push_back(submap.clock);
+    if(cfg.multi_source_en) scan_ids.push_back(submap.scan_ids);
+    if(withheld_only) anchor_clocks.back().complete=false;
     pose_covariances.push_back(anchor_cov);
     if(id) {
       GraphEdge edge;edge.a=id-1;edge.b=id;edge.measurement=graph.nodes[id-1].raw.inverse()*anchor;
@@ -253,26 +352,30 @@ struct LoopClosureBackend::Impl {
       pcl::transformPointCloud(*description_cloud,*oriented,rotation);
       description_cloud=oriented;
     }
-    btc.GenerateBtcDescs(description_cloud,id,descriptors);
+    if(cfg.btc_enabled) btc.GenerateBtcDescs(description_cloud,id,descriptors);
     double extraction=milliseconds(start);start=Clock::now();
     std::vector<BtcCandidate> candidates;
     BtcSearchTrace trace;
-    if (retrieval_mode!="nearest")
+    if (cfg.btc_enabled && !withheld_only && retrieval_mode!="nearest")
       candidates=btc.RankedCandidates(descriptors,cfg.min_triangles,candidate_trials.is_open()?&trace:nullptr,
                                       -1,weak_budget,consensus_seed,cfg.dense_corner_proposals && !accuracy_graph);
     for(const auto& row:trace.candidates) if(!row.rejection.empty())
       candidate_trials<<id<<','<<row.target<<",0,1,"<<row.distinct_corners<<",none,,,,,,,,"<<row.rejection<<",0\n";
     const size_t btc_count=candidates.size();
-    if ((retrieval_mode=="nearest" || retrieval_mode=="combined") && (independent_nearest ? !submap_dropped : !descriptors.empty())) {
+    const bool proximity = !accuracy_graph && cfg.proximity_radius_m>0.;
+    const bool cloud_proposal = independent_nearest || proximity;
+    if ((proximity || retrieval_mode=="nearest" || retrieval_mode=="combined") &&
+        (cloud_proposal ? !submap_dropped : !descriptors.empty())) {
       int target=-1;
-      double nearest=std::numeric_limits<double>::infinity();
+      double nearest=proximity ? cfg.proximity_radius_m*cfg.proximity_radius_m : std::numeric_limits<double>::infinity();
       for (int j=0;j<id;++j) {
         if(anchor_time-graph.nodes[j].stamp<cfg.exclusion_seconds || !anchor_clocks.at(j).complete) continue;
         double d=(anchor.translation()-graph.nodes[j].raw.translation()).squaredNorm();
         if(d<nearest) {nearest=d;target=j;}
       }
-      if(target>=0 && independent_nearest) {
+      if(target>=0 && cloud_proposal) {
         BtcCandidate local;local.target=target;
+        if(proximity) local.seed_method="odometry_neighborhood";
         Pose seed=graph.nodes[target].raw.inverse()*anchor;
         local.transform={seed.translation(),seed.linear()};
         candidates.push_back(std::move(local));
@@ -284,8 +387,9 @@ struct LoopClosureBackend::Impl {
     // Between descriptor hits, predict a search seed from the last measured BTC
     // transform. Only consider the short stretch of history supported by that
     // hit. A tracked match cannot extend this window or seed another track.
+    const size_t tracked_index=candidates.size();
     int tracked=-1;
-    if(!accuracy_graph && cfg.dense_btc && !submap_dropped && last_descriptor.source>=0 &&
+    if(cfg.btc_enabled && !accuracy_graph && cfg.dense_btc && !submap_dropped && last_descriptor.source>=0 &&
        anchor_time-graph.nodes[last_descriptor.source].stamp<=cfg.btc_track_seconds) {
       const Pose predicted=last_descriptor.correction*anchor;
       double best_squared=16.; // outside a 4 m revisit neighborhood, reacquire with BTC
@@ -302,14 +406,23 @@ struct LoopClosureBackend::Impl {
         candidates.push_back(std::move(local));
       }
     }
+    const size_t geometry_index=candidates.size();
+    if(cfg.multi_source_en) {
+      if(submap_dropped) occupancy.emplace_back();
+      else proposeGeometry(id,*cloud,candidates);
+    }
     double query=milliseconds(start),verification_ms=0,optimization_ms=0;
     bool did_optimize=false;
     std::vector<Pending> current;
     LoopSelection selection;
+    bool ambiguous=false;
     for(size_t k=0;k<candidates.size();++k) {
       const auto source=k<btc_count?LoopSource::Btc:LoopSource::Nearest;
-      const bool tracking=tracked>=0 && k>=btc_count;
-      if(tracking && selection.done(LoopSource::Btc)) continue;
+      const bool tracking=tracked>=0 && k==tracked_index;
+      const bool geometry=k==geometry_index;
+      const bool nearby=proximity && source==LoopSource::Nearest && !tracking && !geometry;
+      Evidence evidence{source==LoopSource::Btc,source==LoopSource::Nearest && !tracking && !geometry,geometry,tracking};
+      if(!cfg.multi_source_en && (tracking || nearby) && selection.done(LoopSource::Btc)) continue;
       auto& c=candidates[k];
       const auto seed=c.transform;
       if(source_proposals.is_open()) {
@@ -325,23 +438,32 @@ struct LoopClosureBackend::Impl {
           candidate_trials<<id<<','<<c.target<<','<<k+1<<','<<c.weak<<','<<c.distinct_corners<<','<<c.seed_method
                          <<','<<seed.first.x()<<','<<seed.first.y()<<','<<seed.first.z()<<','<<q.x()<<','<<q.y()<<','<<q.z()<<','<<q.w()<<','<<reason<<','<<c.icp_passes<<'\n';
         }
-        selections<<id<<','<<c.target<<','<<(source==LoopSource::Btc?"btc":(tracking?"btc_tracking":"nearest"))<<','
+        selections<<id<<','<<c.target<<','<<(source==LoopSource::Btc?"btc":(tracking?"btc_tracking":geometry?"geometry3d":"nearest"))<<','
                   <<(source==LoopSource::Btc?k+1:1)<<','<<reason<<','<<c.seed_method<<',';
         if(measured_anchor_distance>=0.) selections<<std::setprecision(12)<<measured_anchor_distance;
         selections<<'\n';
       };
-      if (selection.done(source)) { record("after_selection");continue; }
+      if (!cfg.multi_source_en && selection.done(source)) { record("after_selection");continue; }
       const int j=c.target;
       start=Clock::now();
       Pose T=Pose::Identity();
       Verification v;
-      if(tracking || (source==LoopSource::Nearest && independent_nearest)) {
+      if(geometry || tracking || (source==LoopSource::Nearest && cloud_proposal)) {
         T.linear()=c.transform.second;T.translation()=c.transform.first;
         const Pose initial=T;
         v=measureCloudEdge(*cloud,*loadCloud(j),anchor_clocks.at(id).complete,anchor_clocks.at(j).complete,
-                           initial,cfg.verification,T,c.icp_passes,!tracking);
+                           initial,cfg.verification,T,c.icp_passes,!tracking && !nearby);
+        evidence.geometry_verified=v.accepted;
+        // Without a descriptor vote, reject jumps beyond the local voxel
+        // and require the measured origins to remain in the revisit radius.
+        if(nearby && v.accepted) {
+          v.checkAnchorDistance(T.translation().norm(),cfg.proximity_radius_m);
+          if(v.accepted && (T.translation()-initial.translation()).norm()>cfg.voxel) {
+            v.accepted=false;v.reason="proximity_innovation";
+          }
+        }
       } else {
-        const bool dense=cfg.dense_btc && !accuracy_graph;
+        const bool dense=cfg.multi_source_en || (cfg.dense_btc && !accuracy_graph);
         const bool ok=dense ? btc.PrepareDenseSeed(id,c) : btc.RefineCandidate(id,c);
         T.linear()=c.transform.second;T.translation()=c.transform.first;
         if(!descriptor_axes.empty())
@@ -353,6 +475,7 @@ struct LoopClosureBackend::Impl {
           v=measureCloudEdge(*cloud,*loadCloud(j),anchor_clocks[id].complete,anchor_clocks[j].complete,
                              initial,cfg.verification,T,c.icp_passes,false);
         } else v=verifyRegistration(*cloud,*loadCloud(j),*btc.plane_cloud_vec_[id],*btc.plane_cloud_vec_[j],T,cfg.verification);
+        evidence.geometry_verified=v.accepted;
       }
       if(v.accepted) {
         // The registration maps the query anchor origin into the historical
@@ -363,14 +486,51 @@ struct LoopClosureBackend::Impl {
       if(v.accepted && !consistentOdometry(graph.nodes[j].raw,anchor,pose_covariances[j],anchor_cov,T)) {
         v.accepted=false;v.reason="odometry_innovation";
       }
+      LoopSupport support;
+      if(cfg.multi_source_en && v.accepted) {
+        const Pose base=graph.nodes.front().raw.inverse()*graph.nodes[j].raw;
+        auto check=verifyDisjointSupport(*cloud,*loadCloud(j),base*T,base,T,cfg.verification);
+        evidence.forward_cells=check.count[0];
+        evidence.reverse_cells=check.count[1];
+        evidence.independent_verified=check.reason=="verified";
+        if(!evidence.independent_verified) {v.accepted=false;v.reason=check.reason;}
+        else {
+          v.information=check.information;
+          support.cells=std::move(check.cells);
+          support.scan_ids=scan_ids.at(j);
+          support.scan_ids.insert(support.scan_ids.end(),scan_ids[id].begin(),scan_ids[id].end());
+          auto& ids=support.scan_ids;
+          std::sort(ids.begin(),ids.end());
+          ids.erase(std::unique(ids.begin(),ids.end()),ids.end());
+        }
+      }
       verification_ms+=milliseconds(start);
-      if(!v.accepted) {record(v.reason);logLoop(id,j,c.score,c.triangles.size(),v,false,v.reason);continue;}
-      if (!selection.consider(source,j,v.accepted,true)) {record("duplicate_endpoint");continue;}
+      if(!v.accepted) {record(v.reason);logLoop(id,j,c.score,c.triangles.size(),v,false,v.reason,evidence);continue;}
+      if (!cfg.multi_source_en && !selection.consider(source,j,v.accepted,true)) {record("duplicate_endpoint");continue;}
+      if(cfg.multi_source_en && !current.empty()) {
+        auto& first=current.front();
+        if(first.target==j && independentClosure(first.edge.measurement,T.inverse(),.2,3.)) {
+          first.evidence.btc|=evidence.btc;
+          first.evidence.nearest|=evidence.nearest;
+          first.evidence.geometry3d|=evidence.geometry3d;
+          first.evidence.tracking|=evidence.tracking;
+          record("merged");
+        } else {
+          const Pose correction=graph.nodes[j].raw*T*anchor.inverse();
+          const bool conflict=first.target==j || !consistentCorrections(first.correction,correction,
+              anchor.translation(),cfg.consistency_distance,cfg.consistency_angle_deg);
+          ambiguous|=conflict;
+          const std::string reason=conflict?"conflicting_pose":"after_selection";
+          record(reason);
+          logLoop(id,j,c.score,c.triangles.size(),v,false,reason,evidence);
+        }
+        continue;
+      }
       record("selected");
       Pose correction=graph.nodes[j].raw*T*anchor.inverse();
       GraphEdge edge;edge.a=j;edge.b=id;edge.measurement=T;edge.loop=true;
       edge.information=v.information*accuracy_loop_weight;
-      if(cfg.dense_btc && !accuracy_graph) {
+      if((cfg.multi_source_en || cfg.dense_btc || nearby) && !accuracy_graph) {
         // Normals computed from overlapping voxel neighborhoods are correlated.
         // Keep a voxel-scale systematic uncertainty even when H counts thousands of points.
         const double position_variance=cfg.voxel*cfg.voxel/12.;
@@ -380,36 +540,43 @@ struct LoopClosureBackend::Impl {
         edge.information=(Matrix6::Identity()+information*systematic).partialPivLu().solve(information);
         edge.information=(.5*(edge.information+edge.information.transpose())).eval();
       }
-      Pending next{id,j,correction,edge,c.score,c.triangles.size(),v};
+      Pending next{id,j,correction,edge,c.score,c.triangles.size(),v,evidence,std::move(support)};
       if(!accuracy_graph && cfg.dense_btc && source==LoopSource::Btc) last_descriptor=next;
-      std::vector<const Pending*> confirmed;
-      for(const auto& prev:pending)
-        if(prev.source==id-1 && consistentCorrections(prev.correction,correction,anchor.translation(),cfg.consistency_distance,cfg.consistency_angle_deg))
-          confirmed.push_back(&prev);
-      if(confirmed.empty()) logLoop(id,j,c.score,c.triangles.size(),v,false,"pending_consistency");
-      else {
-        size_t old_size=graph.edges.size();
-        std::vector<const Pending*> inserted;
-        for(const auto* prev:confirmed) if(!hasLoop(prev->target,prev->source)) {
-          graph.edges.push_back(prev->edge);inserted.push_back(prev);
-        }
-        if(!hasLoop(j,id)) graph.edges.push_back(edge);
-        start=Clock::now();
-        if(graph.optimize(gravity_direction,gravity_sigma_rad)) {
-          optimized_nodes=graph.nodes.size();
-          did_optimize=true;
-          accepted+=graph.edges.size()-old_size;
-          logLoop(id,j,c.score,c.triangles.size(),v,true,"accepted");
-          for(const auto* prev:inserted)
-            logLoop(prev->source,prev->target,prev->score,prev->triangles,prev->verification,true,"confirmed_by_next_submap");
-        } else {graph.edges.resize(old_size);logLoop(id,j,c.score,c.triangles.size(),v,false,"optimization_failed");}
-        optimization_ms+=milliseconds(start);
-      }
       current.push_back(std::move(next));
     }
-    if(candidates.empty()) logLoop(id,-1,0,0,Verification{},false,submap_dropped?"realtime_overflow":"no_candidate");
+    if(ambiguous) {
+      const auto& p=current.front();
+      logLoop(p.source,p.target,p.score,p.triangles,p.verification,false,"conflicting_pose",p.evidence);
+      current.clear();
+      last_descriptor.source=-1;
+    }
+    for(const auto& next:current) {
+      auto log=[&](const Pending& p,bool accepted,const std::string& reason) {
+        logLoop(p.source,p.target,p.score,p.triangles,p.verification,accepted,reason,p.evidence);
+      };
+      std::vector<const Pending*> confirmed;
+      for(const auto& prev:pending)
+        if(prev.source==id-1 && consistentCorrections(prev.correction,next.correction,anchor.translation(),
+                                                    cfg.consistency_distance,cfg.consistency_angle_deg))
+          confirmed.push_back(&prev);
+      if(confirmed.empty()) {log(next,false,"pending_consistency");continue;}
+      std::vector<const Pending*> additions;
+      for(const auto* prev:confirmed)
+        if(!hasLoop(prev->target,prev->source)) additions.push_back(prev);
+      if(!hasLoop(next.target,id)) additions.push_back(&next);
+      start=Clock::now();
+      if(commitLoops(additions)) {
+        optimized_nodes=graph.nodes.size();
+        did_optimize=true;
+        accepted+=additions.size();
+        log(next,true,"accepted");
+        for(const auto* p:additions) if(p!=&next) log(*p,true,"confirmed_by_next_submap");
+      } else log(next,false,"optimization_failed");
+      optimization_ms+=milliseconds(start);
+    }
+    if(candidates.empty()) logLoop(id,-1,0,0,Verification{},false,submap.missing_frames?"realtime_overflow":withheld_only?"no_admitted_points":"no_candidate",Evidence{});
     pending=std::move(current);
-    btc.AddBtcDescs(descriptors);
+    if(cfg.btc_enabled) btc.AddBtcDescs(descriptors);
     size_t queued;
     {std::lock_guard<std::mutex> lock(mutex);queued=queue.size();}
     timings<<id<<','<<std::setprecision(12)<<anchor_time<<','<<extraction<<','<<query<<','<<verification_ms<<','<<optimization_ms<<','<<queued<<','<<skipped<<'\n';
@@ -438,7 +605,10 @@ struct LoopClosureBackend::Impl {
     if(!collecting)
       collecting.reset(new Submap{s.stamp,s.pose,s.covariance,{s.header_ns,s.correction_ns,true}});
     const Pose& anchor=collecting->anchor;
-    if(s.cloud) {
+    if(!s.admitted) ++collecting->withheld_frames;
+    else if(s.cloud) {
+      if(cfg.multi_source_en && !s.cloud->empty())
+        collecting->scan_ids.insert(collecting->scan_ids.end(),s.scan_ids.begin(),s.scan_ids.end());
       Pose relative=anchor.inverse()*s.pose;
       for(const auto &p:*s.cloud) {
         pcl::PointXYZI q=p;Eigen::Vector3d v=relative*p.getVector3fMap().cast<double>();
@@ -467,7 +637,7 @@ struct LoopClosureBackend::Impl {
     size_t maxq;{std::lock_guard<std::mutex> lock(mutex);maxq=max_queue;}
     std_msgs::String msg;std::ostringstream s;
     s<<"{\"submaps\":"<<graph.nodes.size()<<",\"loop_edges\":"<<accepted<<",\"nonaccepted_events\":"<<rejected
-      <<",\"queue_unit\":\"submaps\",\"queue\":"<<queued<<",\"max_queue\":"<<maxq<<",\"skipped_frames\":"<<skipped<<",\"finished\":"<<(done?"true":"false")<<"}";
+      <<",\"queue_unit\":\"submaps\",\"queue\":"<<queued<<",\"max_queue\":"<<maxq<<",\"skipped_frames\":"<<skipped<<",\"withheld_frames\":"<<withheld<<",\"finished\":"<<(done?"true":"false")<<"}";
     msg.data=s.str();status_pub.publish(msg);
   }
   void publishGraph(bool with_map) {
@@ -485,7 +655,7 @@ struct LoopClosureBackend::Impl {
       snapshot.header=path.header;
       snapshot.submaps.reserve(clouds.size());
       for(size_t i=0;i<clouds.size();++i) {
-        snapshot.submaps.push_back({clouds[i],graph.nodes[i].optimized,btc.plane_cloud_vec_[i]->empty()});
+        snapshot.submaps.push_back({clouds[i],graph.nodes[i].optimized,!cfg.btc_enabled || btc.plane_cloud_vec_[i]->empty()});
       }
       map_export->submit(std::move(snapshot));
     }
@@ -540,6 +710,19 @@ struct LoopClosureBackend::Impl {
       out.close();
       if(!out) throw std::runtime_error("cannot seal graph snapshot");
     }
+    if(cfg.multi_source_en) {
+      std::ofstream out(cfg.output_dir+"/loop_information.csv");
+      out<<"source,target,scan_count,support_blocks,cap,raw_trace,weighted_trace\n"<<std::setprecision(17);
+      size_t i=0;
+      for(const auto& e:graph.edges) if(e.loop) {
+        const auto& support=measured_support.at(i);
+        out<<e.b<<','<<e.a<<','<<support.scan_ids.size()<<','<<support.cells.size()<<','
+           <<informationCap()<<','<<measured_loops.at(i).information.trace()<<','<<e.information.trace()<<'\n';
+        ++i;
+      }
+      out.close();
+      if(!out) throw std::runtime_error("Cannot write loop information audit");
+    }
     if(export_research_ablation) exportAblations();
     std::ofstream trajectory(cfg.output_dir+"/optimized_trajectory.tum"),nodes(cfg.output_dir+"/submaps.csv"),edges(cfg.output_dir+"/graph_edges.csv");
     if(!trajectory || !nodes || !edges) throw std::runtime_error("Cannot export graph");
@@ -564,7 +747,7 @@ struct LoopClosureBackend::Impl {
     map_export->finish();
     publishStatus(0,true);
     std::ofstream summary(cfg.output_dir+"/backend_summary.json");
-    summary<<"{\"submaps\":"<<graph.nodes.size()<<",\"loop_edges\":"<<accepted<<",\"skipped_frames\":"<<skipped<<",\"queue_unit\":\"submaps\",\"max_queue\":"<<max_queue<<",\"frames\":"<<frames.size()<<",\"optimized_nodes\":"<<optimized_nodes<<",\"finished\":true}\n";
+    summary<<"{\"submaps\":"<<graph.nodes.size()<<",\"loop_edges\":"<<accepted<<",\"skipped_frames\":"<<skipped<<",\"withheld_frames\":"<<withheld<<",\"queue_unit\":\"submaps\",\"max_queue\":"<<max_queue<<",\"frames\":"<<frames.size()<<",\"optimized_nodes\":"<<optimized_nodes<<",\"finished\":true}\n";
   }
   void run() {
     try {

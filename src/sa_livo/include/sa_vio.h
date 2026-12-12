@@ -70,6 +70,7 @@ struct SAWindowFrame
 // Configuration (all defaults follow the paper; see reproduction notes)
 struct SAVioConfig
 {
+  bool local_quality_en = false;
   int window_size = 5;              // W
   int patch_spacing = 8;            // sp → ρ = max(1, ⌊sp/2⌋ − 1)
   int max_obs_per_frame = 100;      // Nobs per-frame cap (stride downsampling)
@@ -151,10 +152,16 @@ public:
                      const std::vector<pointWithVar> &pv_list, double frame_time);
 
   void reset() {
-    window_.clear(); frame_counter_ = 0; q_last_=rrms_last_=0.0; n_valid_=n_rej_=0;
+    local_={}; window_.clear(); frame_counter_ = 0; q_last_=rrms_last_=0.0; n_valid_=n_rej_=0;
     img_cp_.release(); img_gray_.release();
     used_points_.clear();
   }
+
+  struct LocalStats {
+    int visibility=0, texture=0, photometric=0, geometry=0, duplicate=0, blocks=0;
+    uint64_t support_hash=14695981039346656037ULL;
+  };
+  const LocalStats& localStats() const { return local_; }
 
   // Statistics / debug
   int numValidObs() const { return n_valid_; }
@@ -188,6 +195,7 @@ public:
   V3F getInterpolatedPixelForViz(const cv::Mat &img, const V2D &pc) const;
 
 private:
+  LocalStats local_;
   std::vector<V3D> used_points_;
   cv::Mat valid_mask_;
   void toGray(const cv::Mat &in, cv::Mat &out);

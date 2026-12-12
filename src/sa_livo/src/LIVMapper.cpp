@@ -24,6 +24,7 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 #include <rosbag/view.h>
 #include <boost/make_shared.hpp>
 #include <filesystem>
+#include <numeric>
 #include <thread>
 #include <sstream>
 #include <iomanip>
@@ -142,7 +143,10 @@ LIVMapper::LIVMapper(const ros::NodeHandle &nh, const ros::NodeHandle &pnh)
   path.header.frame_id = world_frame_;
 }
 
-LIVMapper::~LIVMapper() {}
+LIVMapper::~LIVMapper() {
+  // Finish image verification before destroying the owner of the camera model.
+  localization_.reset();
+}
 
 void LIVMapper::readParameters(ros::NodeHandle &node)
 {
@@ -198,6 +202,7 @@ void LIVMapper::readParameters(ros::NodeHandle &node)
   readRosParam<bool>(node, "uav/gravity_align_en", gravity_align_en, false);
 
   // SA-LIVO information-form VIO (Sect. VI)
+  readRosParam<bool>(node, "sa_vio/local_quality_en", sa_vio_cfg.local_quality_en, false);
   readRosParam<int>(node, "sa_vio/window_size", sa_vio_cfg.window_size, 5);
   readRosParam<int>(node, "sa_vio/patch_spacing", sa_vio_cfg.patch_spacing, 8);
   readRosParam<int>(node, "sa_vio/max_obs_per_frame", sa_vio_cfg.max_obs_per_frame, 100);
@@ -253,6 +258,7 @@ void LIVMapper::readParameters(ros::NodeHandle &node)
   readRosParam<double>(node, "imu/gravity_norm", G_m_s2, 9.81);
   if (!std::isfinite(G_m_s2) || G_m_s2 < 1 || G_m_s2 > 20)
     throw std::invalid_argument("imu/gravity_norm must be finite and between 1 and 20 m/s^2");
+  readRosParam<bool>(node, "evaluation/record_observations", record_observations_, false);
   readRosParam<bool>(node, "evaluation/enabled", evaluation_enabled_, false);
   readRosParam<std::string>(node, "evaluation/output_dir", evaluation_output_dir_, "");
   readRosParam<std::string>(node, "common/image_valid_mask", image_valid_mask_, "");
@@ -636,6 +642,72 @@ ImuProcess::Result LIVMapper::processImu()
   return result;
 }
 
+void LIVMapper::estimateJoint(const InfoForm6* visual,double q)
+{
+  auto& m=*voxelmap_manager;
+  if(!provisional_map_ || !m.config_setting_.observability_en_ || m.fixed_map_) {
+    m.JointStateEstimation(state_propagat,visual,q);
+    return;
+  }
+  // Borrow only the association index while evaluating the next independent
+  // frame. Restore the persistent store even if a numerical check throws.
+  auto swap_index=[&] {
+    m.voxel_map_.swap(provisional_map_->voxel_map_);
+    m.voxel_map_coarse_.swap(provisional_map_->voxel_map_coarse_);
+    m.adaptive_map_.swap(provisional_map_->adaptive_map_);
+  };
+  swap_index();
+  try { m.JointStateEstimation(state_propagat,visual,q); }
+  catch(...) { swap_index(); throw; }
+  swap_index();
+}
+
+void LIVMapper::admitFrame(bool insert)
+{
+  auto& m=*voxelmap_manager;
+  if(m.fixed_map_) return;
+  if(!m.config_setting_.observability_en_) {
+    if(insert && !m.map_update_blocked_) m.UpdateVoxelMap(m.pv_list_);
+    return;
+  }
+  const auto& f=m.fused_last_;
+  const auto& P=m.state_.cov;
+  const double t=LidarMeasures.last_lio_update_time;
+  const bool empty=m.voxel_map_.empty() && m.adaptive_map_->size()==0;
+  const bool weak=f.gate_weights.empty() || f.gate_weights.front()<.05;
+  if(!weak) weak_since_=-1.;
+  else if(weak_since_<0.) weak_since_=t;
+  // A strong gain from a very loose prior alone does not justify mapping.
+  // Bound the posterior uncertainty in the worst rotation / translation
+  // direction, and reject persistent near-null directions.
+  Eigen::SelfAdjointEigenSolver<M3D> attitude(P.block<3,3>(0,0)), position(P.block<3,3>(3,3));
+  const bool uncertain=attitude.info()!=Eigen::Success || position.info()!=Eigen::Success ||
+      attitude.eigenvalues().maxCoeff()>std::pow(5.*M_PI/180.,2) ||
+      position.eigenvalues().maxCoeff()>.25*.25;
+  if(m.rejection_reason_.empty()) {
+    if(!m.lastUpdateSucceeded()) m.rejection_reason_="unsolved";
+    else if(m.map_update_blocked_) m.rejection_reason_="degenerate_guard";
+    else if(!insert) m.rejection_reason_="insertion_schedule";
+    else if(f.supports<6 || f.geometric_rank<3) m.rejection_reason_="insufficient_support";
+    else if(f.observable_rank<6) m.rejection_reason_="unobserved_direction";
+    else if(uncertain) m.rejection_reason_="high_variance";
+    else if(weak && t-weak_since_>.5) m.rejection_reason_="persistent_weakness";
+  }
+  m.map_update_blocked_=!m.rejection_reason_.empty();
+  if(!m.map_update_blocked_) {
+    m.UpdateVoxelMap(m.pv_list_);
+    provisional_map_.reset();
+  } else if(empty && !m.pv_list_.empty() && (m.rejection_reason_=="no_support" ||
+            m.rejection_reason_=="insufficient_support" || m.rejection_reason_=="unobserved_direction")) {
+    // Only retain the last provisional frame. Once alignment succeeds, only
+    // the newly validated frame above is inserted, never a backlog.
+    std::unordered_map<VOXEL_LOCATION,VoxelOctoTree*> blank;
+    provisional_map_=std::make_unique<VoxelMapManager>(m.config_setting_,blank);
+    provisional_map_->UpdateVoxelMap(m.pv_list_);
+    m.rejection_reason_="bootstrap";
+  }
+}
+
 bool LIVMapper::commitEstimate()
 {
   std::lock_guard<std::mutex> lock(mtx_buffer);
@@ -644,6 +716,18 @@ bool LIVMapper::commitEstimate()
   if (event_revision_ != propagation_revision_ || imu_discontinuous_ ||
       localization_clock_reset_ || localization_buffer_overrun_) {
     _state = voxelmap_manager->state_ = state_propagat;
+    if (voxelmap_manager->config_setting_.observability_en_)
+      voxelmap_manager->rejectEstimate("stale_prediction");
+    return false;
+  }
+  if (voxelmap_manager->config_setting_.observability_en_ &&
+      (voxelmap_manager->rejection_reason_=="invalid_prior" ||
+       voxelmap_manager->rejection_reason_=="invalid_update")) {
+    _state = voxelmap_manager->state_ = state_propagat;
+    if(localization_) {
+      revokeImuLocked("invalid directional observation update");
+      localization_->sensorWait(imu_rejection_reason_);
+    }
     return false;
   }
   if (!ImuProcess::validState(_state) || !std::isfinite(LidarMeasures.last_lio_update_time)) {
@@ -709,6 +793,7 @@ void LIVMapper::handleVIO()
   if (!feats_undistort || feats_undistort->empty())
   {
     std::cout << "[ SA-LIVO ] No point!!!" << std::endl;
+    recordRejectedFrame("empty_lidar");
     checkLocalizationQuality(true, false);
     return;
   }
@@ -812,7 +897,7 @@ void LIVMapper::handleVIO()
     }
     const V3D att_prop0 = dump_attitude_en_ ? RotMtoEuler(state_propagat.rot_end) : V3D::Zero();
     if (accuracy_zero_visual_) { LambdaV.Lambda.setZero(); LambdaV.b.setZero(); q = 0.; }
-    voxelmap_manager->JointStateEstimation(state_propagat, &LambdaV, q);
+    estimateJoint(&LambdaV,q);
     if (accuracy_trace_) {
       const auto &s = voxelmap_manager->state_;
       accuracy_state_ << std::setprecision(17) << LidarMeasures.measures.back().vio_time;
@@ -888,7 +973,15 @@ void LIVMapper::handleVIO()
     }
   }
 
-  if (!commitEstimate() || !checkLocalizationQuality(true)) return;
+  if (!commitEstimate()) {
+    const auto& why=voxelmap_manager->rejection_reason_;
+    recordRejectedFrame(why.empty()?"commit_failed":why);
+    return;
+  }
+  if (!checkLocalizationQuality(true)) {
+    recordRejectedFrame("localization_quality");
+    return;
+  }
 
   if (have_seq_pre_vio_state && pose_output_en && localizationOutputAllowed())
   {
@@ -1059,12 +1152,8 @@ void LIVMapper::handleVIO()
     const double vel_norm = _state.vel_end.norm();
     const bool vel_ok =
         (insert_min_vel <= 0.0) || (vel_norm >= insert_min_vel);
-    if (!voxelmap_manager->fixed_map_ && !voxelmap_manager->map_update_blocked_ &&
-        vel_ok && (map_insert_every_ <= 1 || (map_insert_counter_ % map_insert_every_) == 0))
-    {
-      voxelmap_manager->UpdateVoxelMap(voxelmap_manager->pv_list_);
-    }
-    else if (voxelmap_manager->map_update_blocked_)
+    admitFrame(vel_ok && (map_insert_every_ <= 1 || (map_insert_counter_ % map_insert_every_) == 0));
+    if (voxelmap_manager->map_update_blocked_)
     {
       printf("[ MAP-GUARD ] skipped voxel insertion under degeneracy guard\n");
     }
@@ -1134,6 +1223,8 @@ void LIVMapper::handleVIO()
 
   // ---- 6. publishing -------------------------------------------------------
   PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? feats_undistort : feats_down_body);
+  if(voxelmap_manager->config_setting_.observability_en_ && voxelmap_manager->map_update_blocked_)
+    laserCloudFullRes.reset(new PointCloudXYZI);
   int size = laserCloudFullRes->points.size();
   PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(size, 1));
 
@@ -1292,7 +1383,7 @@ void LIVMapper::handleLIO()
       att_dump_opened_ = true;
     }
     const V3D att_prop1 = dump_attitude_en_ ? RotMtoEuler(state_propagat.rot_end) : V3D::Zero();
-    voxelmap_manager->JointStateEstimation(state_propagat, nullptr, 0.0);  // SA-LIVO: LIO-only joint update (SAIF-gated)
+    estimateJoint(nullptr,0.);  // SA-LIVO: LIO-only joint update (SAIF-gated)
     if (dump_attitude_en_)
     {
       const V3D att_corr1 = RotMtoEuler(voxelmap_manager->state_.rot_end);
@@ -1354,9 +1445,9 @@ void LIVMapper::handleLIO()
     voxelmap_manager->pv_list_[i].var_nostate = sensor_cov;
     voxelmap_manager->pv_list_[i].var = full_cov;
   }
+  admitFrame();
   if (!voxelmap_manager->fixed_map_ && !voxelmap_manager->map_update_blocked_)
   {
-    voxelmap_manager->UpdateVoxelMap(voxelmap_manager->pv_list_);
     std::cout << "[ LIO ] Update Voxel Map" << std::endl;
   }
   else
@@ -1373,6 +1464,8 @@ void LIVMapper::handleLIO()
   }
   
   PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? feats_undistort : feats_down_body);
+  if(voxelmap_manager->config_setting_.observability_en_ && voxelmap_manager->map_update_blocked_)
+    laserCloudFullRes.reset(new PointCloudXYZI);
   int size = laserCloudFullRes->points.size();
   PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(size, 1));
 
@@ -1622,11 +1715,14 @@ void LIVMapper::run()
       // perform the one joint LiDAR-visual update now.
       if (paired_vio_valid_ && !imu_discontinuous_ && !localization_clock_reset_ && !localization_buffer_overrun_)
         stateEstimationAndMapping();
+      else recordRejectedFrame("invalid_pair");
       paired_vio_valid_ = false;
     }
     else
     {
-      if (processImu() != ImuProcess::Result::Propagated) {
+      const auto imu_result=processImu();
+      if (imu_result != ImuProcess::Result::Propagated) {
+        recordRejectedFrame(imu_result==ImuProcess::Result::Initializing?"initializing":"imu_rejected");
         if (!LidarMeasures.measures.empty()) LidarMeasures.measures.back().img.release();
         LidarMeasures.lio_vio_flg = WAIT;
         lidar_pushed = false;
@@ -2187,11 +2283,14 @@ void LIVMapper::standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
     ROS_ERROR("lidar loop back, clear buffer");
     lid_raw_data_buffer.clear();
     lid_header_time_buffer.clear();
+    independent_echoes_.clear();
     if(localization_config_.enabled) localization_clock_reset_=true;
   }
   // ROS_INFO("get point cloud at time: %.6f", stamp2Sec(msg->header.stamp));
   PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
-  p_pre->process(msg, ptr);
+  EchoBuffer evidence;
+  const bool split=localization_config_.enabled && localization_config_.direction_check_en;
+  p_pre->process(msg,ptr,split ? &evidence.points : nullptr);
   if(localization_config_.enabled) sanitizeLocalizationCloud(*ptr);
   if(!ptr || ptr->size()<2) { mtx_buffer.unlock(); return; }
   if(!localization_config_.enabled && direct_bag_path_.empty() && lid_raw_data_buffer.size()>=size_t(max_lidar_buffer_)) {
@@ -2200,8 +2299,21 @@ void LIVMapper::standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
   }
   if(localization_config_.enabled && direct_bag_path_.empty())
     while(lid_raw_data_buffer.size()>=size_t(localization_config_.max_lidar_buffer))
-    { lid_raw_data_buffer.pop_front(); lid_header_time_buffer.pop_front(); localization_buffer_overrun_=true; }
+    { ++localization_queues_.lidar_drops; lid_raw_data_buffer.pop_front(); lid_header_time_buffer.pop_front(); localization_buffer_overrun_=true; }
+  if(split) {
+    if(lid_header_time_buffer.empty()) independent_echoes_.clear();
+    else independent_echoes_.erase(independent_echoes_.begin(),independent_echoes_.lower_bound(lid_header_time_buffer.front()));
+    evidence.header_ns=msg->header.stamp.toNSec();
+    independent_echoes_.emplace(stamp2Sec(msg->header.stamp),std::move(evidence));
+  }
+  if(((record_observations_ || collect_scan_ids_) && slam_mode_==LIVO) ||
+     localization_config_.full_scan_quality_en || localization_config_.async_verify_en) {
+    if(lid_header_time_buffer.empty()) scan_source_ns_.clear();
+    else scan_source_ns_.erase(scan_source_ns_.begin(),scan_source_ns_.lower_bound(lid_header_time_buffer.front()));
+    scan_source_ns_[stamp2Sec(msg->header.stamp)]=msg->header.stamp.toNSec();
+  }
   lid_raw_data_buffer.push_back(ptr);
+  localization_queues_.lidar=std::max(localization_queues_.lidar,lid_raw_data_buffer.size());
   lid_header_time_buffer.push_back(stamp2Sec(msg->header.stamp));
   last_timestamp_lidar = stamp2Sec(msg->header.stamp);
 
@@ -2251,6 +2363,12 @@ void LIVMapper::livox_pcl_cbk(const livox_ros_driver2::CustomMsg::ConstPtr &msg_
   if(localization_config_.enabled && direct_bag_path_.empty())
     while(lid_raw_data_buffer.size()>=size_t(localization_config_.max_lidar_buffer))
     { lid_raw_data_buffer.pop_front(); lid_header_time_buffer.pop_front(); localization_buffer_overrun_=true; }
+  if(((record_observations_ || collect_scan_ids_) && slam_mode_==LIVO) ||
+     localization_config_.full_scan_quality_en || localization_config_.async_verify_en) {
+    if(lid_header_time_buffer.empty()) scan_source_ns_.clear();
+    else scan_source_ns_.erase(scan_source_ns_.begin(),scan_source_ns_.lower_bound(lid_header_time_buffer.front()));
+    scan_source_ns_[stamp2Sec(msg->header.stamp)]=msg->header.stamp.toNSec();
+  }
   lid_raw_data_buffer.push_back(ptr);
   lid_header_time_buffer.push_back(cur_head_time);
   last_timestamp_lidar = cur_head_time;
@@ -2307,6 +2425,7 @@ void LIVMapper::imu_cbk(const sensor_msgs::Imu::ConstPtr &input)
         throw std::runtime_error("IMU input backlog exceeded common/max_imu_buffer; slow rosbag play or use common/direct_bag_path for lossless replay");
       }
       localization_buffer_overrun_ = true;
+      localization_queues_.imu_drops+=imu_buffer.size();
       revokeImuLocked("IMU input queue overrun");
       imu_buffer.clear();
     }
@@ -2316,6 +2435,7 @@ void LIVMapper::imu_cbk(const sensor_msgs::Imu::ConstPtr &input)
   last_imu_stamp_ = corrected;
   if (!localization_ && !imu_discontinuous_) p_imu->cache_init_imu(sample);
   imu_buffer.push_back(sample);
+  localization_queues_.imu=std::max(localization_queues_.imu,imu_buffer.size());
   if (imu_prop_enable && !imu_discontinuous_) {
     if (!p_imu->imu_need_init) prop_imu_buffer.push_back(*sample);
     newest_imu = *sample;
@@ -2397,6 +2517,7 @@ void LIVMapper::img_cbk(const sensor_msgs::Image::ConstPtr &msg_in)
         img_buffer.pop_front();
         img_time_buffer.pop_front();
         ++camera_queue_evictions_;
+        ++localization_queues_.image_drops;
       }
       if (img_buffer.size()<static_cast<size_t>(img_buffer_max)) break;
     }
@@ -2412,9 +2533,11 @@ void LIVMapper::img_cbk(const sensor_msgs::Image::ConstPtr &msg_in)
         img_buffer.size()>=static_cast<size_t>(img_buffer_max)) {
       img_buffer.pop_front();img_time_buffer.pop_front();
       ++camera_queue_evictions_;
+      ++localization_queues_.image_drops;
     }
     img_buffer.push_back(std::move(image));img_time_buffer.emplace_back(msg_header_time, msg_in->header.stamp.toNSec());
     ++primary_images_queued_;
+    localization_queues_.image=std::max(localization_queues_.image,img_buffer.size());
     if (accuracy_trace_)
       accuracy_camera_ << msg_in->header.stamp.toNSec() << ',' << ros::Time(img_time_buffer.back()).toNSec() << '\n';
     last_timestamp_img=msg_header_time;
@@ -2486,7 +2609,12 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
   if (lid_raw_data_buffer.empty() && lidar_en && !has_tail) return false;
   bool lidar_only=false;
   if (localization_ && slam_mode_==LIVO)
-    lidar_only=localization_->state()==sa_localization::State::RECOVERING || img_buffer.empty() ||
+    // Immediately consuming a full scan between two camera callbacks leaves
+    // the next image with an empty (or millisecond-long) LiDAR slice. Keep
+    // the tail until a camera cut, unless the camera actually stops arriving.
+    lidar_only=localization_->state()==sa_localization::State::RECOVERING ||
+      (img_buffer.empty() && (last_timestamp_img<0. ||
+       last_timestamp_lidar-last_timestamp_img>localization_config_.sensor_timeout)) ||
       (!lid_header_time_buffer.empty() && !img_time_buffer.empty() &&
        lid_header_time_buffer.front()-img_time_buffer.back()>localization_config_.sensor_timeout);
   if(!localization_ && direct_bag_path_.empty() && slam_mode_==LIVO && last_timestamp_img>=0) {
@@ -2501,8 +2629,11 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
   if(lidar_only && lid_raw_data_buffer.empty()) return false;
   if (lidar_only!=lio_only_event_)
   {
+    combined_tail_=false;
+    complete_scans_={};
     const double last=meas.last_lio_update_time;
     if(lidar_only && last>=0 && !meas.pcl_proc_next->empty()) {
+      combined_tail_=true;
       // Preserve the already-dequeued scan tail and merge the next real scan.
       // A standalone tiny tail can end between IMUs without a new sample.
       PointCloudXYZI::Ptr merged(new PointCloudXYZI(*meas.pcl_proc_next));
@@ -2533,6 +2664,8 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       if (meas.lidar->empty()) return false;
 
       meas.lidar_frame_beg_time = lid_header_time_buffer.front();                                                // generate lidar_frame_beg_time
+      const auto source=scan_source_ns_.find(meas.lidar_frame_beg_time);
+      full_lio_scan_ns_=source==scan_source_ns_.end()?0:source->second;
       meas.lidar_frame_end_time = scanEnd(meas.lidar_frame_beg_time,*meas.lidar);
       meas.pcl_proc_cur.reset(new PointCloudXYZI(*meas.lidar));
       // UndistortPcl's pose offsets start at the previous propagation time,
@@ -2660,6 +2793,10 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       PointCloudXYZI carry;
       carry.swap(*meas.pcl_proc_next);
       meas.pcl_proc_cur->clear();
+      const bool full=localization_ && localization_config_.full_scan_quality_en;
+      const bool trace_sources=accuracy_trace_ || record_observations_ || collect_scan_ids_ || full;
+      quality_points_.clear();
+      contributing_scans_.clear();
       auto carry_ids=std::move(accuracy_pending_points_);
       accuracy_pending_points_.clear();
       uint64_t current_hash=0;
@@ -2677,16 +2814,19 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
         if(point.curvature < float((m.lio_time-time_origin)*1000.)) {
           point.curvature+=(time_origin-meas.last_lio_update_time)*1000.;
           meas.pcl_proc_cur->push_back(point);
-          if(accuracy_trace_)
+          if(full) quality_points_.emplace_back(scan,index);
+          if(collect_scan_ids_ && (contributing_scans_.empty() || uint64_t(contributing_scans_.back())!=scan))
+            contributing_scans_.push_back(scan);
+          if(trace_sources)
             current_hash=((current_hash*1099511628211ULL ^ scan)*1099511628211ULL)^index;
         } else {
           point.curvature+=(time_origin-m.lio_time)*1000.;
           meas.pcl_proc_next->push_back(point);
-          if(accuracy_trace_) accuracy_pending_points_.emplace_back(scan,index);
+          if(trace_sources) accuracy_pending_points_.emplace_back(scan,index);
         }
       };
       for(size_t i=0;i<carry.size();++i) {
-        const auto id=accuracy_trace_ ? carry_ids.at(i) : std::pair<uint64_t,size_t>{};
+        const auto id=trace_sources ? carry_ids.at(i) : std::pair<uint64_t,size_t>{};
         split(carry[i],pending_cloud_time_,id.first,id.second);
       }
       pending_cloud_time_=m.lio_time;
@@ -2696,17 +2836,38 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
         if (lid_header_time_buffer.front() > img_capture_time) break;
         const auto& pcl=lid_raw_data_buffer.front()->points;
         double frame_header_time(lid_header_time_buffer.front());
-        const uint64_t scan = accuracy_trace_ ? ros::Time(frame_header_time).toNSec() : 0;
+        const auto source=scan_source_ns_.find(frame_header_time);
+        const uint64_t scan=source!=scan_source_ns_.end()?source->second:
+                            trace_sources?ros::Time(frame_header_time).toNSec():0;
+        if(full) {
+          scan_sizes_[scan]=pcl.size();
+          while(scan_sizes_.size()>32) scan_sizes_.erase(scan_sizes_.begin());
+        }
         for(size_t i=0;i<pcl.size();++i) split(pcl[i],frame_header_time,scan,i);
         lid_raw_data_buffer.pop_front();
         lid_header_time_buffer.pop_front();
       }
 
-      if (accuracy_trace_) {
+      if(full) {
+        // Use the same stable permutation as ImuProcess::UndistortPcl.
+        std::vector<size_t> order(quality_points_.size());
+        std::iota(order.begin(),order.end(),size_t(0));
+        auto earlier=[&](size_t i,size_t j){return (*meas.pcl_proc_cur)[i].curvature<(*meas.pcl_proc_cur)[j].curvature;};
+        if(!std::is_sorted(order.begin(),order.end(),earlier)) {
+          std::stable_sort(order.begin(),order.end(),earlier);
+          auto source=quality_points_;
+          for(size_t i=0;i<order.size();++i) quality_points_[i]=source[order[i]];
+        }
+      }
+      if (trace_sources) {
         uint64_t hash = 0;
         for (const auto& sample : m.imu) hash = (hash * 1099511628211ULL) ^ sample->header.stamp.toNSec();
         if (m.imu_after_end) hash = (hash * 1099511628211ULL) ^ m.imu_after_end->header.stamp.toNSec();
-        accuracy_events_ << ros::Time(img_capture_time).toNSec() << ',' << meas.pcl_proc_cur->size()
+        event_point_hash_=current_hash;
+        event_point_count_=meas.pcl_proc_cur->size();
+        event_imu_hash_=hash;
+        event_imu_count_=m.imu.size();
+        if (accuracy_trace_) accuracy_events_ << ros::Time(img_capture_time).toNSec() << ',' << meas.pcl_proc_cur->size()
           << ',' << current_hash << ',' << m.imu.size() << ',' << hash << '\n';
       }
       m.image_header_ns=img_time_buffer.front().header_ns;

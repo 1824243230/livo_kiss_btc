@@ -74,6 +74,7 @@ public:
                            std::optional<uint64_t> packet_revision = std::nullopt);
   sa_localization::Quality getTrackingQuality(bool visual) const;
   bool checkLocalizationQuality(bool visual, bool has_lidar_points=true);
+  void completeScanQuality(sa_localization::Quality& quality);
   void publishLocalizationStatus(bool force = false);
   void publishLocalizationProgress();
   bool requestRelocalization(std_srvs::Trigger::Request&, std_srvs::Trigger::Response&);
@@ -84,6 +85,27 @@ public:
   static bool prop_imu_once(StatesGroup &state, double dt, double mean_acc_norm, V3D acc, V3D gyro);
   void revokeImuLocked(const char *reason);
   bool commitEstimate();
+  void estimateJoint(const InfoForm6* visual,double q);
+  void admitFrame(bool insert=true);
+  void recordRejectedFrame(const std::string& reason);
+  // Before any independent alignment, keep the first scan in a temporary
+  // association-only map. It is never appended to the persistent point set.
+  std::unique_ptr<VoxelMapManager> provisional_map_;
+  double weak_since_=-1.;
+  std::ofstream rejected_observations_;
+  uint64_t event_point_hash_=0, event_imu_hash_=0;
+  size_t event_point_count_=0,event_imu_count_=0;
+  std::map<double,uint64_t> scan_source_ns_;
+  struct EchoBuffer {
+    uint64_t header_ns=0;
+    std::vector<sa_localization::IndependentEcho> points;
+  };
+  std::map<double,EchoBuffer> independent_echoes_;
+  struct QueueStats {
+    size_t lidar=0,imu=0,image=0,lidar_drops=0,imu_drops=0,image_drops=0;
+  } localization_queues_;
+  std::ofstream localization_queue_log_;
+  double last_queue_report_=-1.;
   bool localizationSensorsStaleLocked() const;
   void traceStateLocked();
   void flushPoseTrace(bool finished = false);
@@ -171,6 +193,8 @@ public:
   double gyr_cov = 0, acc_cov = 0, inv_expo_cov = 0;
   double b_gyr_cov = 0.0001, b_acc_cov = 0.0001;
   bool evaluation_enabled_ = false;
+  bool record_observations_ = false;
+  std::ofstream observation_stream_;
   std::string pose_trace_session_;
   std::ofstream pose_trace_stream_;
   std::vector<std::string> pose_trace_pending_;
@@ -187,6 +211,13 @@ public:
   double pending_cloud_time_ = -1.; // Origin of pcl_proc_next point offsets.
   double camera_lidar_interval_start_ = -1.; // Beginning of the most recent LiDAR cut for a camera event.
   std::vector<std::pair<uint64_t,size_t>> accuracy_pending_points_;
+  std::vector<std::pair<uint64_t,size_t>> quality_points_;
+  std::map<uint64_t,size_t> scan_sizes_;
+  std::vector<int64_t> contributing_scans_;
+  sa_localization::CompleteScans complete_scans_;
+  bool collect_scan_ids_=false;
+  bool combined_tail_=false;
+  uint64_t full_lio_scan_ns_=0;
 
   std::string image_valid_mask_;
   long long image_slot_ = -1;

@@ -1,0 +1,398 @@
+--- a/src/sa_livo/src/offline_factors.cpp
++++ b/src/sa_livo/src/offline_factors.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "offline_mapping.h"
++#include "rest_gate.h"
+ #include "offline_observability.h"
+ #include <ceres/ceres.h>
+ #include <Eigen/Eigenvalues>
+@@ -160,6 +161,55 @@
+     return true;
+   }
+ };
++// One independent shared pose per stationary span. Each covered state
++// contributes once. There is no repeated edge to an arbitrarily chosen
++// "ground truth" keyframe and no extra residual on the mean gyroscope.
++struct StopRotation {
++  double sigma;
++  template<class T> bool operator()(const T* q,const T* reference,T* out) const {
++    Eigen::Map<V<T>> r(out);
++    r=(Rotation<T>(reference).conjugate()*Rotation<T>(q)).vec()*T(2./sigma);
++    return true;
++  }
++};
++struct StopPosition {
++  double sigma;
++  template<class T> bool operator()(const T* p,const T* reference,T* out) const {
++    Eigen::Map<V<T>> r(out);
++    r=(Vector<T>(p)-Vector<T>(reference))/T(sigma);
++    return true;
++  }
++};
++struct StopVelocity {
++  double sigma;
++  template<class T> bool operator()(const T* v,T* out) const {
++    Eigen::Map<V<T>> r(out);
++    r=Vector<T>(v)/T(sigma);
++    return true;
++  }
++};
++struct StopPose {
++  stop::Span indices;
++  Quat q=Quat::Identity();
++  Vec3 p=Vec3::Zero();
++  // Refresh the nuisance pose after every weak-direction projection,
++  // in the same projective gauge as the accepted state trajectory.
++  void refresh(const std::vector<State>& states) {
++    const auto [first,last]=indices;
++    Eigen::Matrix4d M=Eigen::Matrix4d::Zero();
++    p.setZero();
++    for(size_t i=first;i<=last;++i) {
++      const auto& s=states.at(i);
++      M.noalias()+=s.q.coeffs()*s.q.coeffs().transpose();
++      p+=s.p;
++    }
++    p/=double(last-first+1);
++    Eigen::SelfAdjointEigenSolver<Eigen::Matrix4d> eig(M);
++    if(eig.info()!=Eigen::Success)throw std::runtime_error("invalid motionless state span");
++    q.coeffs()=eig.eigenvectors().col(3);
++  }
++};
++
+ struct InitialGyro {
+   Vec3 mean;
+   template<class T> bool operator()(const T* x,T* out) const {
+@@ -249,13 +299,17 @@
+   append(out,landmark); append(out,frame); append(out,ids.size());
+   for(auto& id:ids) {append(out,id.stamp); append(out,id.index);}
+ }
+-using Blocks=std::array<std::vector<ceres::ResidualBlockId>,3>;
++using Blocks=std::array<std::vector<ceres::ResidualBlockId>,4>;
+ std::vector<JointWindow> linearize(ceres::Problem& graph,std::vector<State>& states,const Blocks& blocks) {
+   // Ceres applies the robust loss and the quaternion manifold. Its tangent
+   // uses half angles. The window analysis uses physical radians instead.
+   graph.SetParameterBlockVariable(states.front().p.data());
+   std::map<const double*,size_t> index;
+-  for(size_t i=0;i<states.size();i++) index[states[i].q.coeffs().data()]=i;
++  for(size_t i=0;i<states.size();i++) {
++    index[states[i].q.coeffs().data()]=i;
++    index[states[i].p.data()]=i;
++    index[states[i].v.data()]=i;
++  }
+   std::vector<LinearMeasurement> terms;
+   for(size_t type=0;type<blocks.size();type++) for(auto id:blocks[type]) {
+     std::vector<double*> parameters;
+@@ -267,8 +321,12 @@
+     LinearMeasurement m;
+     m.frame=prior?0:index.at(parameters.front());
+     m.kind=prior?3:type;
+-    m.offset=gyro?9:0;
+-    const size_t variables=parameters.size()-(type?1:0);
++    // Type 3 is a kinematic prior. It cannot add rank to the measured
++    // spectrum. The pose shared by the stop is eliminated in each window.
++    const auto& state=states[m.frame];
++    const size_t field0=parameters.front()==state.v.data()?2:parameters.front()==state.p.data()?1:0;
++    m.offset=gyro?9:type==3?3*field0:0;
++    const size_t variables=type==3?1:parameters.size()-(type?1:0);
+     m.J.setZero(rows,tilt?15:3*variables);
+     std::vector<double> data(3*rows*parameters.size());
+     std::vector<double*> jacobian;
+@@ -281,10 +339,10 @@
+       // The new prior has two non-contiguous blocks, attitude and ba.
+       // Keep the zero columns for position, velocity and gyro bias.
+       const size_t col=tilt?4*j:j;
+-      const size_t field=gyro?3:col%5;
++      const size_t field=gyro?3:type==3?field0:col%5;
+       m.J.middleCols<3>(3*col)=Block(jacobian[j],rows,3)*normalizedStep(field,field==0?.5:1.);
+     }
+-    if(type) {
++    if(type && variables<parameters.size()) {
+       m.landmark=parameters.back();
+       m.L=Block(jacobian.back(),rows,3);
+     }
+@@ -335,6 +393,7 @@
+     }
+     report.initial_bias_sha256=sha256Bytes(initial);
+   }
++  std::vector<StopPose> stops;
+   ceres::Problem graph;
+   Blocks blocks;
+   auto order=std::make_shared<ceres::ParameterBlockOrdering>();
+@@ -498,6 +557,42 @@
+     }
+     return result;
+   };
++  if(guarded) {
++    for(const auto& span:stop::detect(*replay,states))stops.push_back({span});
++    for(auto& latent:stops) {
++      latent.refresh(states);
++      graph.AddParameterBlock(latent.q.coeffs().data(),4,new ceres::EigenQuaternionManifold);
++      graph.AddParameterBlock(latent.p.data(),3);
++      order->AddElementToGroup(latent.q.coeffs().data(),0);
++      order->AddElementToGroup(latent.p.data(),0);
++      const auto [first,last]=latent.indices;
++      const double distance=.022/std::sqrt(6.);
++      const double rotation=1.3/(std::min(rig.fx,rig.fy)*std::sqrt(18.));
++      std::cerr<<"stationary-keyframes "<<first<<".."<<last<<" stamps "
++               <<states[first].stamp<<".."<<states[last].stamp
++               <<" sigma_translation="<<distance<<" sigma_rotation="<<rotation<<"\n";
++      for(size_t j=first;j<=last;++j) {
++        auto& state=states[j];
++        const double interval=(states[j+1].stamp-states[j-1].stamp)*.5e-9;
++        blocks[3].push_back(graph.AddResidualBlock(new ceres::AutoDiffCostFunction<StopRotation,3,4,4>(
++            new StopRotation{rotation}),nullptr,state.q.coeffs().data(),latent.q.coeffs().data()));
++        blocks[3].push_back(graph.AddResidualBlock(new ceres::AutoDiffCostFunction<StopPosition,3,3,3>(
++            new StopPosition{distance}),nullptr,state.p.data(),latent.p.data()));
++        blocks[3].push_back(graph.AddResidualBlock(new ceres::AutoDiffCostFunction<StopVelocity,3,3>(
++            new StopVelocity{distance/interval}),nullptr,state.v.data()));
++      }
++    }
++  }
++  auto stopCost=[&] {
++    if(blocks[3].empty())return 0.;
++    ceres::Problem::EvaluateOptions options;
++    options.residual_blocks=blocks[3];
++    double value=0.;
++    if(!graph.Evaluate(options,&value,nullptr,nullptr,nullptr) || !std::isfinite(value))
++      throw std::runtime_error("invalid stationary motion prior");
++    return value;
++  };
++  const double initialStop=stopCost();
+   report.initial=cost();
+   std::vector<State> reference,before;
+   std::vector<Vec3> old_planes,old_tracks;
+@@ -555,9 +650,14 @@
+         bundle.planes[i].correction=old_planes[i]+step*(planes[i]-old_planes[i]);
+       for(size_t i=0;i<tracks.size();i++)
+         bundle.tracks[i].world=old_tracks[i]+step*(tracks[i]-old_tracks[i]);
++      for(auto& latent:stops)latent.refresh(states);
+       double value;
+       if(!graph.Evaluate({},&value,nullptr,nullptr,nullptr) || !std::isfinite(value) ||
+-         value>report.initial.sum()+1.e-7) continue;
++         value>report.initial.sum()+initialStop+1.e-7) continue;
++      if(!stops.empty()) {
++        const double currentStop=stopCost();
++        if(currentStop>initialStop+1.e-7 || value-currentStop>report.initial.sum()+1.e-7)continue;
++      }
+       // Compare the same robust factors at this round's fixed associations.
+       // A large inertial improvement cannot pay for worse geometry. Never
+       // use the withheld echoes to decide whether an update is admissible.
+@@ -573,6 +673,7 @@
+     Curve checked(states,imu,rig.gravity);
+   }
+   report.cost=cost();
++  if(!stops.empty())std::cerr<<"stationary_cost "<<initialStop<<" -> "<<stopCost()<<"\n";
+   report.converged=summary.termination_type==ceres::CONVERGENCE && summary.IsSolutionUsable() &&
+       std::all_of(states.begin(),states.end(),valid) && summary.final_cost<=summary.initial_cost+1.e-8;
+   if(!report.converged) throw std::runtime_error("rejected solve: "+summary.FullReport());
+--- /dev/null
++++ b/src/sa_livo/src/rest_gate.h
+@@ -0,0 +1,207 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++#include "offline_mapping.h"
++#include <Eigen/Eigenvalues>
++#include <opencv2/imgproc.hpp>
++#include <opencv2/video/tracking.hpp>
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <set>
++#include <iostream>
++
++namespace sa_offline::stop {
++using Span=std::pair<size_t,size_t>;
++using XYZ=Eigen::Vector3f;
++using Cloud=std::vector<XYZ>;
++
++inline bool quiet(const Recording& r,Time start,Time end) {
++  if(start>=end || r.imu.empty())return false;
++  auto from=std::upper_bound(r.imu.begin(),r.imu.end(),start,[](Time t,const Imu& m){return t<m.stamp;});
++  double weight=0.;
++  Vec3 mean=Vec3::Zero(),spin=Vec3::Zero();
++  double moment=0.;
++  Time last=start;
++  for(auto it=from;it!=r.imu.end() && it->stamp<=end;++it) {
++    if(it->stamp<=last || it->stamp-last>maxImuGap || !(it->gyro.norm()<r.origin.max_gyro))return false;
++    ++weight;
++    mean+=it->acc;
++    spin+=it->gyro;
++    moment+=it->acc.squaredNorm();
++    last=it->stamp;
++  }
++  if(weight<r.origin.minimum || end-last>maxImuGap)return false;
++  mean/=weight;spin/=weight;
++  return std::abs(mean.norm()-r.rig.gravity.norm())<.15 && spin.norm()<.01 &&
++         moment/weight-mean.squaredNorm()<r.origin.max_std*r.origin.max_std;
++}
++
++struct Witness {
++  cv::Mat image;
++  Cloud cloud;
++  Time stamp=0,scan=0;
++};
++
++inline Witness between(const Recording& r,Time a,Time b) {
++  Witness w;
++  // The offline graph creates plane observations only at |t-key| <= 110 ms.
++  // Use one other revolution in the interior. No test echo (>=20 m),
++  // no time selected by either adjacent keyframe and no image keyframe.
++  constexpr Time exclusion=110000000;
++  if(b-a<=2*exclusion)return w;
++  const Time begin=a+exclusion,end=b-exclusion,middle=a+(b-a)/2;
++  for(size_t j=0;j<r.frames.size();++j) {
++    const Time t=r.frames[j].stamp;
++    if(t<=a || t>=b || (w.stamp && std::abs(w.stamp-middle)<=std::abs(t-middle)))continue;
++    if(r.gray[j].size()!=size_t(r.rig.width)*r.rig.height)continue;
++    w.stamp=t;
++    w.image=cv::Mat(r.rig.height,r.rig.width,CV_8UC1,const_cast<uint8_t*>(r.gray[j].data()));
++  }
++  if(!w.stamp)return w;
++  const double blind=r.rig.blind*r.rig.blind;
++  auto it=std::upper_bound(r.scans.begin(),r.scans.end(),begin,[](Time t,const Scan& s){return t<s.stamp;});
++  for(;it!=r.scans.end() && it->stamp<end;++it) {
++    Cloud sample;
++    for(const auto& p:it->points) {
++      if(p.offset<0 || it->stamp+p.offset>=end || !p.xyz.allFinite() || p.ring>=16)continue;
++      const double d=p.xyz.squaredNorm();
++      if(d>blind && d<400.)sample.push_back(p.xyz);
++    }
++    if(sample.size()>w.cloud.size()) {
++      w.scan=it->stamp;
++      w.cloud=std::move(sample);
++    }
++  }
++  return w;
++}
++
++inline bool stablePixels(const cv::Mat& a,const cv::Mat& b,const cv::Mat& mask) {
++  std::vector<cv::Point2f> p,flow,back;
++  cv::goodFeaturesToTrack(a,p,110,.012,14,mask);
++  if(p.size()<18)return false;
++  std::vector<uchar> valid,recovered;
++  std::vector<float> error;
++  cv::calcOpticalFlowPyrLK(a,b,p,flow,valid,error);
++  cv::calcOpticalFlowPyrLK(b,a,flow,back,recovered,cv::noArray());
++  std::set<int> cells;
++  std::size_t count=0;
++  for(size_t i=0;i<p.size();++i) {
++    if(!valid[i] || !recovered[i] || error[i]>18 || cv::norm(p[i]-back[i])>.8 ||
++       cv::norm(flow[i]-p[i])>1.3)continue;
++    ++count;
++    cells.insert(int(p[i].y*3/a.rows)*4+int(p[i].x*4/a.cols));
++  }
++  // Require most of the original features, not just the surviving matches.
++  return count>=18 && count*10>=9*p.size() && cells.size()>=6;
++}
++
++// Azimuth coverage alone cannot determine whether six independent twists
++// are observable. Use disjoint local plane patches in the actual matched
++// cloud and the loop verification's default eigenvalue ratio.
++inline bool fullRank(const Cloud& matched) {
++  struct Patch {
++    Vec3 sum=Vec3::Zero();
++    Eigen::Matrix3d outer=Eigen::Matrix3d::Zero();
++    double count=0;
++  };
++  std::map<std::array<int,3>,Patch> bins;
++  double meanRange=0.;
++  for(const XYZ& x:matched) {
++    const Vec3 p=x.cast<double>();
++    const auto v=(p/1.15).array().floor().cast<int>().eval();
++    auto& bin=bins[{v.x(),v.y(),v.z()}];
++    bin.sum+=p;
++    bin.outer.noalias()+=p*p.transpose();
++    ++bin.count;
++    meanRange+=p.norm();
++  }
++  if(matched.empty() || !(meanRange>0.))return false;
++  meanRange/=double(matched.size());
++  Eigen::MatrixXd info=Eigen::MatrixXd::Zero(6,6);
++  int count=0;
++  for(const auto& [key,bin]:bins) {
++    if(bin.count<12)continue;
++    const Vec3 c=bin.sum/bin.count;
++    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(bin.outer/bin.count-c*c.transpose());
++    const auto& lam=eig.eigenvalues();
++    if(eig.info()!=Eigen::Success || lam[1]<.004 || lam[0]>std::min(.0015,.08*lam[1]))continue;
++    const Vec3 n=eig.eigenvectors().col(0);
++    Eigen::Matrix<double,6,1> h;
++    h<<c.cross(n)/meanRange,n;
++    info.noalias()+=h*h.transpose();
++    ++count;
++  }
++  Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> spectrum(info,Eigen::EigenvaluesOnly);
++  const auto& ev=spectrum.eigenvalues();
++  if(spectrum.info()!=Eigen::Success || !(ev[5]>0.))return false;
++  std::cerr<<" planes="<<count<<" ratio="<<ev[0]/ev[5];
++  return ev[0]>=1.e-4*ev[5];
++}
++
++inline bool overlap(const Cloud& source,const Cloud& target) {
++  if(std::min(source.size(),target.size())<200)return false;
++  constexpr float radius=2*.022f;
++  using Key=std::array<int,3>;
++  auto key=[](const XYZ& p)->Key {
++    return {int(std::floor(p.x()/radius)),int(std::floor(p.y()/radius)),int(std::floor(p.z()/radius))};
++  };
++  std::map<Key,Cloud> grid;
++  for(const auto& p:target)grid[key(p)].push_back(p);
++  std::set<int> sectors;
++  Cloud matched;
++  for(const auto& p:source) {
++    const auto [x,y,z]=key(p);
++    bool found=false;
++    for(int i=x-1;!found && i<=x+1;++i)
++      for(int j=y-1;!found && j<=y+1;++j)
++        for(int k=z-1;!found && k<=z+1;++k) {
++          auto it=grid.find({i,j,k});
++          if(it==grid.end())continue;
++          for(const auto& q:it->second)
++            if((q-p).squaredNorm()<=radius*radius){found=true;break;}
++        }
++    if(found) {
++      matched.push_back(p);
++      sectors.insert(2*int(std::floor(std::atan2(p.y(),p.x())*(4./std::acos(-1.))))+(p.z()>0));
++    }
++  }
++  return matched.size()*10>=9*source.size() && sectors.size()>=6 && fullRank(matched);
++}
++
++inline std::vector<Span> detect(const Recording& r,const std::vector<State>& keys) {
++  std::vector<Span> runs;
++  if(keys.size()<4 || r.gray.size()!=r.frames.size() || r.scans.empty() ||
++      !(r.rig.fx>0. && r.rig.fy>0.) ||
++      r.mask.empty() || r.mask.size()!=size_t(r.rig.width)*r.rig.height)return runs;
++  cv::Mat mask(r.rig.height,r.rig.width,CV_8UC1,const_cast<uint8_t*>(r.mask.data())),safe;
++  cv::erode(mask,safe,cv::Mat(),cv::Point(-1,-1),10,cv::BORDER_CONSTANT,cv::Scalar(0));
++  size_t first=0;
++  Witness reference;
++  auto finish=[&](size_t end) {
++    // Only constrain poses bracketed on both sides by qualified gaps.
++    if(first && end>=first+2 && (keys[end].stamp-keys[first-1].stamp)*1.e-9>=r.origin.duration)
++      runs.push_back({first,end-1});
++    first=0;
++  };
++  for(size_t i=1;i<keys.size();++i) {
++    const auto a=keys[i-1].stamp,b=keys[i].stamp;
++    if(!quiet(r,a,b)){finish(i-1);continue;}
++    auto w=between(r,a,b);
++    std::cerr<<"rest-gap "<<i<<" image="<<w.stamp<<" scan="<<w.scan<<" points="<<w.cloud.size();
++    if(!w.stamp || !w.scan || w.cloud.size()<200) {
++      std::cerr<<" unsupported\n";
++      finish(i-1);continue;
++    }
++    if(first) {
++      const bool visual=reference.stamp<w.stamp && stablePixels(reference.image,w.image,safe);
++      const bool geometry=reference.scan<w.scan && overlap(reference.cloud,w.cloud) && overlap(w.cloud,reference.cloud);
++      std::cerr<<" klt="<<visual<<" reciprocal="<<geometry;
++      if(!(visual && geometry))finish(i-1);
++    }
++    std::cerr<<"\n";
++    if(!first){first=i;reference=std::move(w);}
++  }
++  finish(keys.size()-1);
++  return runs;
++}
++}

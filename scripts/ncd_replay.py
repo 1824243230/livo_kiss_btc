@@ -46,6 +46,12 @@ def wait_for(check, seconds, label, process=None):
     raise RuntimeError('timeout: '+label)
 
 
+def sensor_connections_ready(rows,profile):
+    # A master registration alone can precede the subscriber's TCPROS handshake.
+    received={row[4] for row in rows if len(row)>=6 and row[2]=='i' and row[5]}
+    return all(profile[k] in received for k in ('lidar','imu','image'))
+
+
 def localize(run,m,selected):
     import evaluate_ncd as cli
     prior,identity=cli.frozen_map(run,m)
@@ -75,7 +81,7 @@ def localize(run,m,selected):
     return 2 if failures else 0
 
 
-def capture(run,trial,query='medium',prior=None,launch_command=None):
+def capture(run,trial,query='medium',prior=None,launch_command=None,on_ready=None):
     import rosbag
     import rospy
     import rosgraph
@@ -162,6 +168,8 @@ def capture(run,trial,query='medium',prior=None,launch_command=None):
                         return all('/laserMapping' in subs.get(profile[k],[]) for k in ('lidar','imu','image'))
                     wait_for(ready,180,'map loaded and mapper subscribed',mapper)
                     outcome['sim_time']=rospy.get_param('/use_sim_time',False)
+                    if on_ready is not None:
+                        on_ready(rospy)
                     if not outcome['sim_time']: raise RuntimeError('use_sim_time is false')
                     player_cmd=['/opt/ros/noetic/lib/rosbag/play','--clock','--pause','--rate','1',
                                 '--start',str(request['offset']),'--bags',sequence['bag'],'--topics',
@@ -170,6 +178,13 @@ def capture(run,trial,query='medium',prior=None,launch_command=None):
                         event('pause')
                         rospy.wait_for_service('/ncd_player/pause_playback',timeout=30)
                         wait_for(lambda:all(h.get_num_connections()>0 for h in handles),30,'subscriptions',player)
+                        if query=='hawkins':
+                            from xmlrpc.client import ServerProxy
+                            with ServerProxy(master.lookupNode('/laserMapping')) as node:
+                                def connected():
+                                    code,_,rows=node.getBusInfo(rospy.get_name())
+                                    return code==1 and sensor_connections_ready(rows,profile)
+                                wait_for(connected,30,'mapper sensor connections',mapper)
                         with lock:
                             wall=event('resume')
                             clock_events.append((wall,'resume',0.))

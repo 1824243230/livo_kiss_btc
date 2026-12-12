@@ -1,0 +1,170 @@
+{
+  "changeName": "improve-degenerate-mapping-and-global-relocalization",
+  "changeDir": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization",
+  "schemaName": "spec-driven",
+  "contextFiles": {
+    "proposal": [
+      "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/proposal.md"
+    ],
+    "specs": [
+      "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/specs/fixed-map-localization/spec.md",
+      "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/specs/hawkins-evaluation/spec.md",
+      "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/specs/offline-mapping/spec.md",
+      "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/specs/prior-map/spec.md"
+    ],
+    "design": [
+      "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/design.md"
+    ],
+    "tasks": [
+      "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md"
+    ]
+  },
+  "progress": {
+    "total": 19,
+    "complete": 0,
+    "remaining": 19
+  },
+  "tasks": [
+    {
+      "id": "1",
+      "description": "1.1 锁定输入和旧批次，对照历史摘要并拒绝越界路径",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 11
+    },
+    {
+      "id": "2",
+      "description": "1.2 增加版本化计划和启动检查，验证单变量与旧绑定隔离",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 20
+    },
+    {
+      "id": "3",
+      "description": "2.1 恢复初始化惯性样本和标度，核对传播解析解与预积分协方差",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 31
+    },
+    {
+      "id": "4",
+      "description": "2.2 实现关联冻结与 C1f、C2、C3v、C3n 对照，逐组核对来源",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 40
+    },
+    {
+      "id": "5",
+      "description": "2.3 消去地标并限制联合弱方向的累计校正，以秩亏和转弯夹具验证",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 49
+    },
+    {
+      "id": "6",
+      "description": "2.4 增加有限结构跨窗口复核，以重复墙面反例验证拒绝与拆分",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 58
+    },
+    {
+      "id": "7",
+      "description": "2.5 统一重建、留出校验和版本化冻结，独立复载并注入中断",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 67
+    },
+    {
+      "id": "8",
+      "description": "2.6 实现去程实验和分段评分，在已封存 B 与 C 上验证退化判定",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 76
+    },
+    {
+      "id": "9",
+      "description": "3.1 导出去程可见性证据并在加载时验证地图与索引绑定",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 87
+    },
+    {
+      "id": "10",
+      "description": "3.2 在降采样前分流独立回波，核对源 ID 和真实时钟",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 96
+    },
+    {
+      "id": "11",
+      "description": "3.3 保留多位置和相反朝向的候选，验证单簇也走独立复核",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 105
+    },
+    {
+      "id": "12",
+      "description": "3.4 按距离、方位和视角累计独立几何证据，验证对称结构拒绝",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 114
+    },
+    {
+      "id": "13",
+      "description": "3.5 接入多视角地标与独立视觉复核，检验未知和反证",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 123
+    },
+    {
+      "id": "14",
+      "description": "3.6 把候选比较移出传感器处理路径，用慢任务验证有界调度与取消",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 132
+    },
+    {
+      "id": "15",
+      "description": "3.7 实现两帧独立复核和当前边界提交，检查过期与重复恢复",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 141
+    },
+    {
+      "id": "16",
+      "description": "4.1 独立开启整圈判断，按原始扫描验证低支持、计时与撤销",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 152
+    },
+    {
+      "id": "17",
+      "description": "4.2 实现独立冷启动与参数审计，逐图核对试次和缺失原因",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 161
+    },
+    {
+      "id": "18",
+      "description": "4.3 实现全局评分、固定尾窗和独立封存复算，验证临界值与改动检测",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 170
+    },
+    {
+      "id": "19",
+      "description": "5.1 在最终构建上执行完整配对实验、独立复算与默认配置回归",
+      "done": false,
+      "sourcePath": "/home/hyh/salivov1/openspec/changes/improve-degenerate-mapping-and-global-relocalization/tasks.md",
+      "line": 181
+    }
+  ],
+  "taskTrackingConfigured": true,
+  "state": "ready",
+  "instruction": "Read context files, work through pending tasks, mark complete as you go.\nPause if you hit blockers or need clarification.",
+  "context": "SA-LIVO 是 ROS 1 Noetic 的 catkin 工作区，使用根目录的 ./build.sh 构建。\n《方案.md》分别验证回环检测和固定地图重定位。回放 Quad-Easy 的两圈轨迹验证回环检测，\n再使用 Quad-Easy 导出的固定地图和独立采集的 Quad-Medium 序列验证无初始位姿的重定位。\n两项实验分别判定，复跑使用新的运行目录，并记录输入数据和配置的 SHA-256。\n",
+  "root": {
+    "path": "/home/hyh/salivov1",
+    "source": "nearest"
+  }
+}

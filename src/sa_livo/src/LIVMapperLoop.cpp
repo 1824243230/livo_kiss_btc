@@ -14,13 +14,37 @@ void LIVMapper::initializeLoopClosure()
     sa_vio->setValidMask(mask);
   }
   auto cfg=sa_loop::loadLoopConfig(node,evaluation_output_dir_,!direct_bag_path_.empty());
+  collect_scan_ids_=cfg.enabled && cfg.multi_source_en;
   if(cfg.enabled && (slam_mode_!=LIVO || localization_ || lag_smooth_>0 || sa_ba_en_ ||
       use_baseline_vio_frontend_ || use_dual_event_))
     throw std::invalid_argument("BTC requires single-joint SA-LIVO mapping without fixed-map/lag/BA diagnostic modes");
-  if(evaluation_enabled_ || cfg.enabled) {
+  if(evaluation_enabled_ || cfg.enabled || record_observations_) {
     std::filesystem::create_directories(evaluation_output_dir_);
     if(std::filesystem::exists(evaluation_output_dir_+"/raw_trajectory.tum"))
       throw std::runtime_error("Evaluation output exists; choose a new output directory");
+    if(record_observations_) {
+      const auto path=evaluation_output_dir_+"/observations.csv";
+      if(std::filesystem::exists(path)) throw std::runtime_error("Observation output already exists");
+      observation_stream_.open(path);
+      if(!observation_stream_) throw std::runtime_error("Cannot open observation output");
+      observation_stream_<<"stamp_ns,header_ns,correction_ns,bgx,bgy,bgz,bax,bay,baz,gx,gy,gz,vx,vy,vz,solved,admitted,reason,rank"
+          ",init_start_ns,init_end_ns,revision,innovation,plane_supports,visual_blocks,reject_visibility,reject_texture,"
+          "reject_photometric,reject_geometry,reject_duplicate,track_hash,visual_q,observable_rank";
+      for(const char* field:{"predicted_position","predicted_velocity","predicted_bg","predicted_ba","predicted_gravity"})
+        for(int i=0;i<3;++i) observation_stream_<<','<<field<<i;
+      for(const char* field:{"correction","predicted_variance","posterior_variance"})
+        for(int i=0;i<DIM_STATE;++i) observation_stream_<<','<<field<<i;
+      for(int i=0;i<6;++i) {
+        observation_stream_<<",lidar_gain"<<i<<",visual_gain"<<i<<",gate"<<i;
+        for(int j=0;j<6;++j) observation_stream_<<",direction"<<i<<'_'<<j;
+      }
+      observation_stream_<<",point_count,point_hash,imu_count,imu_hash,calibration_id\n";
+      if(localization_config_.calibration_id.find_first_of(",\r\n")!=std::string::npos)
+        throw std::invalid_argument("calibration_id must fit one CSV field");
+      rejected_observations_.open(evaluation_output_dir_+"/rejected_observations.csv");
+      if(!rejected_observations_) throw std::runtime_error("Cannot open event rejection trace");
+      rejected_observations_<<"stamp_ns,header_ns,correction_ns,revision,point_count,point_hash,solved,admitted,reason\n";
+    }
     livo_trajectory_stream_.open(evaluation_output_dir_+"/raw_trajectory.tum");
     livo_quality_stream_.open(evaluation_output_dir_+"/livo_quality.csv");
     if(!livo_trajectory_stream_ || !livo_quality_stream_) throw std::runtime_error("Cannot open LIVO evaluation output");
@@ -32,12 +56,27 @@ void LIVMapper::initializeLoopClosure()
   if(cfg.enabled) loop_backend_.reset(new sa_loop::LoopClosureBackend(cfg,nh));
 }
 
+void LIVMapper::recordRejectedFrame(const std::string& reason)
+{
+  // A rejected prediction has no committed pose. Keep its time identity in
+  // a separate stream to retain the one-to-one TUM / observation relation.
+  if(!rejected_observations_.is_open() || LidarMeasures.measures.empty()) return;
+  const auto& event=LidarMeasures.measures.back();
+  const int64_t stamp_ns=event.image_header_ns>=0 ? event.image_header_ns+event.image_correction_ns :
+                         std::llround(std::max(event.lio_time,event.vio_time)*1e9);
+  rejected_observations_<<stamp_ns<<','<<event.image_header_ns<<','<<event.image_correction_ns<<','
+      <<event_revision_<<','<<event_point_count_<<','<<event_point_hash_<<",0,0,"<<reason<<'\n';
+  if(!rejected_observations_) throw std::runtime_error("Event rejection trace write failed");
+}
+
 void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double elapsed_ms)
 {
   if(!livo_trajectory_stream_.is_open() && !loop_backend_) return;
   sa_loop::FrontendSnapshot snapshot;
   const auto& event=LidarMeasures.measures.back();
   snapshot.stamp=event.vio_time;
+  if(voxelmap_manager->config_setting_.observability_en_)
+    snapshot.admitted=voxelmap_manager->lastUpdateSucceeded() && !voxelmap_manager->map_update_blocked_;
   snapshot.gravity=_state.gravity;
   snapshot.header_ns=event.image_header_ns;
   snapshot.correction_ns=event.image_correction_ns;
@@ -45,6 +84,35 @@ void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double el
   sa_loop::Matrix6 world_tangent=sa_loop::Matrix6::Identity();
   if(!g_right_invariant_en)world_tangent.topLeftCorner<3,3>()=_state.rot_end;
   snapshot.covariance=world_tangent*_state.cov.block<6,6>(0,0)*world_tangent.transpose();
+  if(observation_stream_.is_open()) {
+    const auto& manager=*voxelmap_manager;
+    const auto& fused=manager.fused_last_;
+    const auto& stats=sa_vio->localStats();
+    const auto init=p_imu->initializationWindow();
+    auto& out=observation_stream_;
+    const int64_t stamp_ns=snapshot.header_ns>=0 ? snapshot.header_ns+snapshot.correction_ns :
+                           std::llround(snapshot.stamp*1e9);
+    out<<std::setprecision(17)<<stamp_ns<<','<<snapshot.header_ns<<','<<snapshot.correction_ns;
+    const auto vector=[&](const auto& v){for(int i=0;i<v.size();++i) out<<','<<v(i);};
+    vector(_state.bias_g);vector(_state.bias_a);vector(_state.gravity);vector(_state.vel_end);
+    const bool solved=manager.lastUpdateSucceeded(), admitted=snapshot.admitted;
+    const auto reason=manager.rejection_reason_.empty()?(admitted?"accepted":"blocked"):manager.rejection_reason_;
+    out<<','<<solved<<','<<admitted<<','<<reason<<','<<fused.geometric_rank
+       <<','<<init.first<<','<<init.second<<','<<event_revision_<<','<<fused.mean_innovation<<','<<fused.supports
+       <<','<<stats.blocks<<','<<stats.visibility<<','<<stats.texture<<','<<stats.photometric<<','<<stats.geometry
+       <<','<<stats.duplicate<<','<<stats.support_hash<<','<<quality<<','<<fused.observable_rank;
+    vector(state_propagat.pos_end);vector(state_propagat.vel_end);vector(state_propagat.bias_g);
+    vector(state_propagat.bias_a);vector(state_propagat.gravity);
+    vector(_state-state_propagat);vector(state_propagat.cov.diagonal());vector(_state.cov.diagonal());
+    for(int i=0;i<6;++i) {
+      out<<','<<fused.lidar_gain(i)<<','<<fused.visual_gain(i)<<','
+         <<(i<int(fused.gate_weights.size())?fused.gate_weights[i]:0.);
+      vector(fused.directions.col(i));
+    }
+    out<<','<<event_point_count_<<','<<event_point_hash_<<','<<event_imu_count_<<','<<event_imu_hash_
+       <<','<<localization_config_.calibration_id<<'\n';
+    if(!out) throw std::runtime_error("Observation trace write failed");
+  }
   if (constraint_observations_.is_open()) {
     constraint_observations_ << std::setprecision(17) << snapshot.stamp;
     for (int i=0;i<3;++i) constraint_observations_ << ',' << _state.gravity[i];
@@ -75,10 +143,11 @@ void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double el
     livo_quality_stream_<<'\n';
   }
   if(loop_backend_) {
+    if(snapshot.admitted) snapshot.scan_ids=contributing_scans_;
     sa_loop::Cloud::Ptr cloud(new sa_loop::Cloud);
-    cloud->reserve(feats_undistort->size());
+    if(snapshot.admitted) cloud->reserve(feats_undistort->size());
     // Descriptor density is independent of the front-end's coarser matching grid.
-    for(const auto &p:*feats_undistort) {
+    if(snapshot.admitted) for(const auto &p:*feats_undistort) {
       Eigen::Vector3d v=extR*p.getVector3fMap().cast<double>()+extT;
       if(!v.allFinite()) continue;
       pcl::PointXYZI point;point.x=v.x();point.y=v.y();point.z=v.z();point.intensity=p.intensity;cloud->push_back(point);

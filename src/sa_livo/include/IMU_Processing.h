@@ -64,6 +64,7 @@ public:
                   const std::function<bool()> &authorize_commit = {});
   static bool validMeasurement(const sensor_msgs::Imu &sample);
   static bool validState(const StatesGroup &state);
+  std::pair<uint64_t,uint64_t> initializationWindow() const { return init_window_; }
 
   ofstream fout_imu;
   double IMU_mean_acc_norm = 0.;
@@ -98,6 +99,7 @@ private:
   V3D acc_s_last;
   double last_prop_end_time;
   double time_last_scan;
+  std::pair<uint64_t,uint64_t> init_window_{};
   int init_iter_num = 1, MAX_INI_COUNT = 20;
   std::vector<sensor_msgs::Imu::ConstPtr> init_imu_samples_;
   std::mutex init_imu_mutex_;

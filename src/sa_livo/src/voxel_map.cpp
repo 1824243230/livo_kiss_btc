@@ -116,6 +116,8 @@ void loadVoxelConfig(ros::NodeHandle &node, VoxelMapConfig &voxel_config)
   readRosParam<bool>(node, "saif/sigma_min_adaptive_en", voxel_config.saif_sigma_min_adaptive_, false);
   readRosParam<double>(node, "saif/sigma_min_lambda_max_scale", voxel_config.saif_sigma_min_lambda_max_, 0.0);
   readRosParam<bool>(node, "saif/relative_prior_gate_en", voxel_config.saif_relative_prior_gate_en_, false);
+  readRosParam<bool>(node, "saif/observability_en", voxel_config.observability_en_, false);
+  readRosParam<double>(node, "saif/observability_tau", voxel_config.observability_tau_, 1.);
   readRosParam<double>(node, "saif/eps_pose_inflate", voxel_config.eps_pose_inflate_, 0.01);
   readRosParam<double>(node, "saif/conv_phi_deg", voxel_config.conv_phi_deg_, 0.01);
   readRosParam<double>(node, "saif/conv_p_cm", voxel_config.conv_p_cm_, 0.015);
@@ -719,6 +721,8 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
   }
   last_update_succeeded_ = false;
   fused_last_ = FusedInfo6();
+  rejection_reason_.clear();
+  const bool directional=config_setting_.observability_en_;
   effct_feat_num_ = 0;
   const int guard_frame_id = current_frame_id_++;
   static int dbg_sig_frames = 0;
@@ -762,8 +766,20 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
   }
 
   Eigen::Matrix<double, DIM_STATE, DIM_STATE> G_bar = Eigen::Matrix<double, DIM_STATE, DIM_STATE>::Zero();
-  Eigen::Matrix<double, DIM_STATE, DIM_STATE> prior_info = state_propagat.cov.inverse();
-  if (config_setting_.prior_scale_when_statecov_ > 0.0 && config_setting_.sigma2_state_cov_scale_ > 0.0)
+  Eigen::Matrix<double, DIM_STATE, DIM_STATE> prior_info;
+  const Eigen::Matrix<double,6,6> marginal=state_propagat.cov.topLeftCorner<6,6>();
+  if (directional) {
+    const auto& P=state_propagat.cov;
+    Eigen::LLT<Eigen::MatrixXd> prior;
+    if (!P.allFinite() || !P.isApprox(P.transpose(),1e-9) ||
+        prior.compute(P).info()!=Eigen::Success) {
+      state_=state_propagat;
+      rejectEstimate("invalid_prior");
+      return;
+    }
+    prior_info=prior.solve(Eigen::MatrixXd::Identity(DIM_STATE,DIM_STATE));
+  } else prior_info=state_propagat.cov.inverse();
+  if (!directional && config_setting_.prior_scale_when_statecov_ > 0.0 && config_setting_.sigma2_state_cov_scale_ > 0.0)
   {
     // The measurement noise already carries sigma2_state_cov_scale * (state
     // covariance); reduce the solve prior by the same fraction so the state
@@ -852,6 +868,7 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
       }
     }
     InfoForm6 LambdaL;
+    PlaneSupport6 support;
     int survivors = 0;
     if (record_constraint_support_) {
       normal_counts_.setZero();
@@ -885,7 +902,7 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
         // Eq.12 covariance in the residual variance, which attenuates LIO
         // information when state uncertainty grows (degenerate scenes).
         const M3D point_cov_used =
-            (config_setting_.sigma2_full_state_cov_en_ || config_setting_.sigma2_state_cov_scale_ > 0.0)
+            !directional && (config_setting_.sigma2_full_state_cov_en_ || config_setting_.sigma2_state_cov_scale_ > 0.0)
                 ? (pv.var_nostate +
                    config_setting_.sigma2_state_cov_scale_ * (pv.var - pv.var_nostate))
                 : pv.var_nostate;
@@ -912,7 +929,9 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
       if (!(sigma2 > 0.0) || !std::isfinite(sigma2) || !cp.h.allFinite()) continue;
 
       // χ² innovation gate: r²/σ² > τL rejects outliers
-      if (r * r / sigma2 > tau_L) continue;
+      if (directional) {
+        if (!support.add(i,pv.point_w,cp.h,r,sigma2,marginal,tau_L)) continue;
+      } else if (r * r / sigma2 > tau_L) continue;
       ++survivors;
       if (record_constraint_support_) {
         const double projection = cp.normal.dot(up);
@@ -921,7 +940,7 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
         ++normal_counts_[bin];
         signed_residuals_[bin] += projection >= 0. ? r : -r;
       }
-      if (config_setting_.info_plane_decorr_en_)
+      if (!directional && config_setting_.info_plane_decorr_en_)
       {
         char key[160];
         snprintf(key, sizeof(key), "%.4f %.4f %.4f %.3f %.3f %.3f %.3f",
@@ -944,7 +963,11 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
       }
 
       // Jacobian (Eq. 6, FAST-LIVO2 convention): h = [⌊p_I⌋_× Rᵀ n; n]
-      LambdaL.accumulate(cp.h, 1.0 / sigma2, r);
+      if (!directional) LambdaL.accumulate(cp.h, 1.0 / sigma2, r);
+    }
+    if (directional) {
+      double variance;
+      LambdaL=support.combined(variance);
     }
     final_survivors = survivors;
     if (config_setting_.info_plane_decorr_en_ && survivors > 0 && !plane_keys.empty())
@@ -1042,14 +1065,14 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
 
     // --- SAIF: subspace-aware fusion of the joint information form (Alg. 1) --
     InfoForm6 LambdaV_iter = LambdaV;
-    if (config_setting_.frozen_rebase_en_)
+    if (directional || config_setting_.frozen_rebase_en_)
       LambdaV_iter = rebaseFrozenInfo(LambdaV, delta0.template block<6, 1>(0, 0));
     // Scene-adaptive observability threshold: when enabled, raise σmin to
     // sqrt(λ_p10) of the joint information spectrum so the soft gate activates
     // on the weakest 10% of directions even when the raw information amplitude
     // is large (degenerate scenes where the fixed σmin=1 never triggers).
     double sigma_min_eff = config_setting_.saif_sigma_min_;
-    if (config_setting_.saif_sigma_min_adaptive_)
+    if (!directional && config_setting_.saif_sigma_min_adaptive_)
     {
       InfoForm6 joint = LambdaL;
       joint.addScaled(LambdaV_iter, q_used);
@@ -1081,7 +1104,9 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
     const Eigen::Matrix<double, 6, 6> *prior_pose_info =
         config_setting_.saif_relative_prior_gate_en_ ? &prior_pose_mat : nullptr;
     lidar_information_last_ = LambdaL.Lambda;
-    fused_last_ = saifFuse(LambdaL, LambdaV_iter, q_used, sigma_min_eff, prior_pose_info);
+    fused_last_ = directional ?
+        saifObservable(support,LambdaV_iter,q_used,marginal,config_setting_.observability_tau_,2.,frame_lidar_info_scale) :
+        saifFuse(LambdaL, LambdaV_iter, q_used, sigma_min_eff, prior_pose_info);
 
     if (iter == 0 && vis_info != nullptr)
     {
@@ -1107,6 +1132,7 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
     if (!delta0.allFinite()) { solve_failed = true; break; }
     state_ = state_propagat;
     state_ += delta0;
+    if (directional) state_.cov=.5*(js.K+js.K.transpose());
     if (!finiteUpdateState(state_)) { solve_failed = true; break; }
 
     G_bar.setZero();
@@ -1128,7 +1154,7 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
   }
 
   // --- covariance update + pose-block inflation (Sect. VII-E) ---------------
-  if (have_gain)
+  if (have_gain && !directional)
   {
     Eigen::Matrix<double, DIM_STATE, DIM_STATE> I_STATE = Eigen::Matrix<double, DIM_STATE, DIM_STATE>::Identity();
     state_.cov = (I_STATE - G_bar) * state_.cov;
@@ -1142,6 +1168,13 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
   degenerate_update_ = (final_survivors == 0) &&
       (vis_info == nullptr || q_used * (LambdaV.Lambda.norm() + LambdaV.b.norm()) < 1e-9);
   last_update_succeeded_ = have_gain && !solve_failed && !degenerate_update_ && finiteUpdateState(state_);
+
+  if (directional && (!last_update_succeeded_ || fused_last_.observable_rank==0 ||
+                      Eigen::LLT<Eigen::MatrixXd>(state_.cov).info()!=Eigen::Success)) {
+    rejectEstimate(solve_failed || !have_gain || fused_last_.observable_rank>0 ? "invalid_update" : "no_support");
+    state_=state_propagat;
+    position_last_=state_.pos_end;
+  }
 
   printf("[ SA-LIVO ] joint update: %d iters, %d final gated plane matches, gate weights: [%.3f %.3f %.3f %.3f %.3f %.3f]"
          " | |v|=%.3f covtr=%.3e |d|=%.3f lidar_scale=%.3f map_block=%d"

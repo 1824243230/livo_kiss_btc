@@ -13,6 +13,8 @@ struct FrontendSnapshot {
   Eigen::Vector3d gravity = Eigen::Vector3d::Zero();
   double visual_quality=0;
   int visual_observations=0;
+  bool admitted=true; // false retains time and pose but excludes all measurement evidence
+  std::vector<int64_t> scan_ids; // original LiDAR scans contributing to cloud
 };
 struct LoopConfig {
   bool enabled=false, offline=false;
@@ -29,6 +31,8 @@ struct LoopConfig {
   bool dense_btc=false;
   bool btc_common_axes=false, dense_corner_proposals=false;
   VerificationConfig verification;
+  double proximity_radius_m=0.; // Opt in to cloud registration with a nearby historical submap.
+  bool btc_enabled=true, multi_source_en=false;
 };
 LoopConfig loadLoopConfig(const ros::NodeHandle &node,const std::string &output_dir,bool offline);
 class LoopClosureBackend {

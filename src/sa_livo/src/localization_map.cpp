@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "map_evidence.h"
 #include "localization.h"
 #include "sparse_voxel_filter.h"
 #include "registration_features.h"
+#include "localization_index.h"
 #include <tbb/global_control.h>
 #include <pcl/PCLPointCloud2.h>
 #include <pcl/common/common.h>
@@ -58,12 +60,17 @@ void localTargets(const Cloud& raw,const Config& cfg,std::vector<detail::LocalTa
 }
 }
 void Config::validate() const {
+  if(((async_verify_en || direction_check_en) && !multi_hypothesis_en) || (cross_view_en && !direction_check_en))
+    throw std::invalid_argument("incompatible localization mode");
+  if(!std::isfinite(full_scan_max_age) || full_scan_max_age<=0.)
+    throw std::invalid_argument("invalid full scan evidence lifetime");
   if (!std::isfinite(tracking_support_seconds) || tracking_support_seconds < 0)
     throw std::invalid_argument("invalid tracking support duration");
   const double positive[] = {map_sigma, kiss_resolution, fine_resolution, query_radius,
     tile_size, tile_stride, correspondence_distance, rmse_max, gravity_max_deg, observability_ratio,
     verify_translation, verify_rotation_deg, ambiguity_overlap, ambiguity_rmse, match_timeout,
-    retry_delay, stationary_seconds, stationary_translation, stationary_rotation_deg, gyro_max,
+    retry_delay, motion_imu_gap, motion_parallax, motion_local_scale, query_image_seconds,
+    stationary_seconds, stationary_translation, stationary_rotation_deg, gyro_max,
     gyro_std_max, acc_std_max, sensor_timeout, bad_seconds, no_observation_seconds, low_lidar_seconds,
     good_seconds, recovering_seconds, tracking_min_ratio, good_min_ratio, bad_rms, visual_q_min,
     max_position_variance, max_rotation_variance, reset_rotation_std_deg, reset_position_std,
@@ -76,7 +83,7 @@ void Config::validate() const {
       min_inliers < 3 || min_query_points < min_inliers || max_attempts < 1 || whole_map_max_voxels < 0 ||
       stationary_frames < 2 || recovering_frames < 1 || max_lidar_buffer < 2 || max_imu_buffer < 2 ||
       tracking_min_matches < 1 || good_min_matches < tracking_min_matches ||
-      frame_id.empty() || calibration_id.empty())
+      query_image_capacity<1 || motion_local_scale<1. || frame_id.empty() || calibration_id.empty())
     throw std::invalid_argument("invalid localization configuration (including tile coverage)");
 }
 
@@ -123,6 +130,7 @@ PriorMapManager::PriorMapManager(const Config& config, const MapMetadata& metada
     throw std::invalid_argument("invalid prior map gravity/version");
   if (metadata.frame_id != config.frame_id || metadata.calibration_id != config.calibration_id)
     throw std::invalid_argument("map frame/calibration_id does not match localization configuration");
+  index_binding_=detail::index_io::binding(config,metadata,input);
   cloud_.reset(new Cloud(filteredCloud(input, config.fine_resolution)));
   if (cloud_->size() < size_t(config.min_query_points)) throw std::invalid_argument("prior map is empty or too small");
   pcl::PointXYZ low, high;
@@ -169,7 +177,9 @@ void PriorMapManager::prepareFeatureIndex(const Config& config,const Cloud* whol
   // threads too; the query's existing timeout still includes all query work.
   tbb::global_control limit(tbb::global_control::max_allowed_parallelism,config.threads);
   auto index=std::make_shared<detail::MapFeatureIndex>();index->resolution=config.kiss_resolution;
-  if(whole_input) {
+  // Only the legacy gravity-only mode can skip the 3D index.
+  const bool gravity_only=config.gravity_search && !config.multi_hypothesis_en && config.map_index_path.empty();
+  if(whole_input && !gravity_only) {
     Cloud finite;
     finite.reserve(whole_input->size());
     for(const auto& p:*whole_input) if(p.getVector3fMap().allFinite()) finite.push_back(p);
@@ -184,25 +194,43 @@ void PriorMapManager::prepareFeatureIndex(const Config& config,const Cloud* whol
       }
     }
   }
+  for(const auto& tile:tiles_) {
+    Eigen::Vector3d center=Eigen::Vector3d::Zero();
+    for(const auto& point:*tile) center+=point.getVector3fMap().cast<double>();
+    tile_centers_.push_back(center/double(tile->size()));
+  }
+  if(gravity_only) {
+    index->resolution=0.;
+    feature_index_=std::move(index);
+    return;
+  }
   index->tiles.resize(tiles_.size());
+  const bool cache=config.descriptor_cache || config.multi_hypothesis_en;
+  const bool indexed=!config.map_index_path.empty();
+  if(indexed) detail::index_io::read(config,index_binding_,*index,tiles_,tile_centers_,landmarks_);
   using Clock=std::chrono::steady_clock;
   auto& timing=index->preparation;
   for(size_t tile=0;tile<tiles_.size();++tile)
     for(size_t level=0;level<detail::feature_scales.size();++level) {
-      const auto start=Clock::now();
-      const double resolution=config.kiss_resolution*detail::feature_scales[level];
-      index->tiles[tile][level]=index->local_targets.size()>1 ?
-          detail::localTargetFeatures(index->local_targets[tile],resolution,3,config.descriptor_cache) :
-          detail::extractFeatures(*tiles_[tile],resolution,3,config.descriptor_cache);
+      if(!indexed) {
+        const auto start=Clock::now();
+        const double resolution=config.kiss_resolution*detail::feature_scales[level];
+        index->tiles[tile][level]=index->local_targets.size()>1 ?
+            detail::localTargetFeatures(index->local_targets[tile],resolution,3,cache) :
+            detail::extractFeatures(*tiles_[tile],resolution,3,cache);
+        ++timing.levels;
+        timing.extraction_seconds+=std::chrono::duration<double>(Clock::now()-start).count();
+      }
       const auto extracted=Clock::now();
-      ++timing.levels;
-      timing.extraction_seconds+=std::chrono::duration<double>(extracted-start).count();
       if(config.prewarm_descriptor_cache) {
         if(index->tiles[tile][level].index()) ++timing.indexes_built;
         timing.prewarm_seconds+=std::chrono::duration<double>(Clock::now()-extracted).count();
       }
     }
   feature_index_=std::move(index);
+}
+void PriorMapManager::writeIndex(const std::string& path,const std::vector<VisualLandmark>& landmarks) const {
+  detail::index_io::write(path,index_binding_,*feature_index_,tiles_,tile_centers_,landmarks);
 }
 const RootPreparationTiming& PriorMapManager::rootPreparation() const {
   return feature_index_->preparation;
@@ -238,7 +266,10 @@ std::shared_ptr<PriorMapManager> PriorMapManager::load(const Config& config) {
     }
     cloud.push_back(point);
   }
-  return std::make_shared<PriorMapManager>(config, MapMetadata::load(config.metadata_path), cloud);
+  auto map=std::make_shared<PriorMapManager>(config, MapMetadata::load(config.metadata_path), cloud);
+  if(config.direction_check_en || config.cross_view_en || !config.evidence_path.empty() || !config.evidence_sha256.empty())
+    map->evidence_=MapEvidence::load(config);
+  return map;
 }
 double rotationDistance(const Eigen::Matrix3d& a, const Eigen::Matrix3d& b) {
   return Eigen::AngleAxisd(a.transpose() * b).angle();

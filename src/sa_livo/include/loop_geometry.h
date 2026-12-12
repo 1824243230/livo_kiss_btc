@@ -65,6 +65,24 @@ Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool sourc
 Verification measureCloudEdge(const Cloud& source,const Cloud& target,bool source_complete,
     bool target_complete,const Pose& seed,const VerificationConfig& cfg,Pose& measured,int& attempts,bool perturb_yaw);
 using SupportBlock=std::array<int64_t,3>;
+struct LoopSupport {
+  std::vector<SupportBlock> cells;
+  std::vector<int64_t> scan_ids;
+};
+struct IndependentCheck {
+  std::string reason;
+  std::array<size_t,2> count{};
+  Pose closure=Pose::Identity();
+  bool measured=false;
+  Matrix6 information=Matrix6::Zero();
+  std::vector<SupportBlock> cells;
+};
+IndependentCheck verifyDisjointSupport(const Cloud& source,const Cloud& target,
+    const Pose& world_from_source,const Pose& world_from_target,
+    const Pose& measurement,const VerificationConfig& config);
+std::vector<Matrix6> limitLoopInformation(const std::vector<GraphEdge>& edges,
+    const std::vector<GraphNode>& nodes,const std::vector<LoopSupport>& support,
+    double rotation_length,double cap);
 bool independentClosure(const Pose& forward,const Pose& reverse,double meters,double degrees);
 std::vector<Matrix6> limitSharedInformation(const std::vector<GraphEdge>& edges,
     const std::vector<GraphNode>& nodes,const std::vector<std::vector<SupportBlock>>& blocks,

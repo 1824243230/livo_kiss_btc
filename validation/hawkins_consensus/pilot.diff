@@ -1,0 +1,502 @@
+--- a/src/sa_livo/include/localization.h
++++ b/src/sa_livo/include/localization.h
+@@ -275,11 +275,36 @@
+   int views=0,scans=0;
+   Eigen::Isometry3d first_view=Eigen::Isometry3d::Identity();
+   uint64_t first_scan=0;
++  int strong_scans=0, excluded_places=0;
++  bool reverse_excluded=false;
+ };
+ struct VerificationStats {
+   size_t running,pending,replaced,skipped;
+ };
+ struct DirectionalComparison {
++  // Rows belong to a single frozen candidate set and one continuous query.
++  // Retain counts only, never clouds or search inputs.
++  struct Counts {
++    int support, conflict;
++    double ratio() const {return double(support)/std::max(1,support+conflict);}
++  };
++  struct Observation {
++    Counts predicted, opposite;
++    bool structured, deep;
++  };
++  struct Row {
++    uint64_t scan;
++    double stamp;
++    Eigen::Isometry3d pose;
++    bool still;
++    std::vector<Observation> observations;
++  };
++  std::deque<Row> history;
++  struct ImageResult {
++    QueryImage image;
++    std::optional<Eigen::Isometry3d> anchor;
++  };
++  std::vector<ImageResult> image_results;
+   Eigen::Isometry3d last_view=Eigen::Isometry3d::Identity();
+   std::vector<Eigen::Isometry3d> contradictions;
+   std::vector<bool> contradicted;
+@@ -348,6 +373,8 @@
+   ~RelocalizationManager();
+   bool ingest(const Packet& packet); // true only for a fresh, independently verified recovery
+   void poll();
++  bool hasConfirmedAtBoundary() const;
++  bool takeConfirmedAtBoundary(uint64_t propagation_version,double now);
+   void request(const std::string& reason);
+   void sensorWait(const std::string& reason);
+   void rejectPacket(double stamp,const std::string& reason);
+--- a/src/sa_livo/src/LIVMapperLocalization.cpp
++++ b/src/sa_livo/src/LIVMapperLocalization.cpp
+@@ -236,9 +236,11 @@
+   localization_->poll();
+   direct_localization_pause_=localization_->state()==sa_localization::State::RELOCALIZING;
+   double lidar_stamp,imu_stamp;
++  uint64_t boundary_revision;
+   {
+     std::lock_guard<std::mutex> lock(mtx_buffer);
+     lidar_stamp=last_timestamp_lidar; imu_stamp=last_timestamp_imu;
++    boundary_revision=propagation_revision_;
+   }
+   const double now=direct_bag_path_.empty() ? ros::Time::now().toSec() : std::max(lidar_stamp,imu_stamp);
+   if(lidar_stamp>=0 && imu_stamp>=0 && now>0 &&
+@@ -250,6 +252,15 @@
+       localization_->sensorWait("LiDAR or IMU stream is stale");
+     }
+     LidarMeasures=LidarMeasureGroup(); lidar_pushed=false;
++  }
++  if(localization_->hasConfirmedAtBoundary()) {
++    // Do not dequeue the next scan to deliver a result already at the
++    // current IMU boundary. A replay clock can lag sensor callbacks.
++    const auto clock=direct_bag_path_.empty()?now:localization_->processedStamp();
++    if(localization_->takeConfirmedAtBoundary(boundary_revision,clock))
++      applyRelocalization(localization_->recovery(),boundary_revision);
++    publishLocalizationStatus();
++    return true;
+   }
+   if(direct_bag_path_.empty() && localization_->processesTracking()) {
+     const double stamp=localization_->quality().stamp;
+@@ -386,8 +397,8 @@
+ {
+   {
+   std::lock_guard<std::mutex> lock(mtx_buffer);
+-  if(localization_config_.async_verify_en && direct_bag_path_.empty() &&
+-     ros::Time::now().toSec()-recovery.stamp>localization_config_.sensor_timeout) {
++  if(localization_config_.async_verify_en && (localizationSensorsStaleLocked() ||
++     (direct_bag_path_.empty() && ros::Time::now().toSec()-recovery.stamp>localization_config_.sensor_timeout))) {
+     localization_->sensorWait("stale sensor time before recovery");
+     return;
+   }
+--- a/src/sa_livo/src/hypothesis_manager.cpp
++++ b/src/sa_livo/src/hypothesis_manager.cpp
+@@ -261,7 +261,7 @@
+ // a second, visibility-constrained solve around the retrieved pose.
+ Evidence independentVisual(const Config& cfg,const MapEvidence& map,const std::deque<QueryImage>& images,
+                            double start,double end,uint64_t session,const std::atomic<bool>& cancel,
+-                           std::array<int64_t,2>& sources) {
++                           std::array<int64_t,2>& sources,std::vector<DirectionalComparison::ImageResult>& cache) {
+   const auto& landmarks=map.landmarks;
+   const auto& ids=map.observations();
+   if(!cfg.cross_view_en || landmarks.size()<36 || ids.size()!=landmarks.size() || images.size()<2)return {};
+@@ -289,6 +289,7 @@
+   auto orb=cv::ORB::create(1200);
+   if(verified)orb->setFastThreshold(10);
+   std::vector<std::pair<int64_t,Pose>> anchors;
++  std::vector<DirectionalComparison::ImageResult> next;
+   for(auto it=images.rbegin();it!=images.rend();++it) {
+     if(cancel.load())return {};
+     const auto& image=*it;
+@@ -296,6 +297,19 @@
+        !image.model->project || !image.model->ray || !validTransform(image.T_anchor_lidar) ||
+        image.pixels->cols!=image.model->width || image.pixels->rows!=image.model->height ||
+        (!anchors.empty() && image.header_ns>=anchors.back().first))continue;
++    // Adjacent verification tasks share most immutable images. Reuse a
++    // single-image solve, never its vote or membership in a previous pair.
++    const auto cached=std::find_if(cache.begin(),cache.end(),[&](const auto& item) {
++      const auto& old=item.image;
++      return old.session==image.session && old.header_ns==image.header_ns && old.pixels==image.pixels &&
++          old.model==image.model && old.T_anchor_lidar.matrix()==image.T_anchor_lidar.matrix();
++    });
++    if(cached!=cache.end()) {
++      next.push_back(*cached);
++      if(cached->anchor)anchors.emplace_back(image.header_ns,*cached->anchor);
++      continue;
++    }
++    next.push_back({image,std::nullopt});
+     Features frame{&image};
+     cv::Mat mask=image.model->mask?*image.model->mask:cv::Mat();
+     if(verified) {
+@@ -332,8 +346,12 @@
+     auto retrieval=visualPose(frame,chosen,Pose::Identity(),true);
+     if(retrieval.vote==Vote::Unknown)continue;
+     auto result=visualPose(frame,chosen,retrieval.anchor,false,map.canonical_views?&map:nullptr);
+-    if(result.vote==Vote::Support)anchors.emplace_back(image.header_ns,result.anchor);
+-  }
++    if(result.vote==Vote::Support) {
++      next.back().anchor=result.anchor;
++      anchors.emplace_back(image.header_ns,result.anchor);
++    }
++  }
++  cache=std::move(next);
+   // Inspect every independently supported pair in the retained window. A
+   // second reliable place contradicts the first even if its frames are older.
+   Evidence reference;
+@@ -459,42 +477,106 @@
+   return result;
+ }
+ 
++using Row=DirectionalComparison::Row;
++using Counts=DirectionalComparison::Counts;
++
++// A pair can only vote using the same scan and the same local motion.
++// An unknown map cell cannot remove an alternative. In particular, a
++// small denominator must not give a weak observation a decisive ratio.
++bool excludes(const Counts& live,const Counts& other) {
++  return live.support>=6 && live.support>live.conflict &&
++      other.conflict>=6 && other.ratio()<=.40 && live.ratio()-other.ratio()>=.25;
++}
++
++struct Views {
++  const Row* first=nullptr;
++  int count=0;
++  bool separated=false,stationary=false;
++  void add(const Config& cfg,const Row& row,bool deep) {
++    ++count;
++    if(!first) {first=&row;return;}
++    const auto delta=first->pose.inverse()*row.pose;
++    const double distance=delta.translation().norm(),angle=Eigen::AngleAxisd(delta.linear()).angle();
++    const double rotation=cfg.stationary_rotation_deg*kPi/180.;
++    separated|=distance>=cfg.motion_parallax || angle>=rotation;
++    stationary|=first->still && row.still && deep &&
++        distance<=cfg.stationary_translation && angle<=rotation;
++  }
++  bool confirmed() const {return separated || stationary;}
++};
++
+ int evaluateViews(const Config& cfg,const Packet& packet,const LocalMotion& motion,
+-                  std::vector<DirectionalEvidence>& records,const std::vector<uint8_t>& structure) {
++                  std::vector<DirectionalEvidence>& records,const std::vector<uint8_t>& structure,
++                  std::deque<Row>& history) {
++  if(records.empty())return -1;
++  // Candidate extension starts a new comparison. A second use of the
++  // same scan, an empty control or a time rollback cannot certify a place.
++  if(!history.empty() && history.back().observations.size()!=records.size())history.clear();
++  if(!history.empty() && (packet.scan_id<=history.back().scan || packet.stamp<=history.back().stamp))return -1;
++  constexpr size_t max_rows=256;
++  while(!history.empty() && (history.size()>=max_rows ||
++        packet.stamp-history.front().stamp>cfg.match_timeout))history.pop_front();
++  Row current{packet.scan_id,packet.stamp,motion.pose,!cfg.motion_query && motion.velocity.norm()<=.05,{}};
++  current.observations.reserve(records.size());
++  for(size_t i=0;i<records.size();++i) {
++    auto& r=records[i];
++    r.scans=r.views=r.strong_scans=r.excluded_places=0;
++    r.reverse_excluded=false;r.first_scan=0;
++    current.observations.push_back({{r.predicted.support(),r.predicted.conflict()},
++        {r.opposite.support(),r.opposite.conflict()},structure[i] && r.predicted.sectors>=3,
++        r.predicted.depth_span>=4.});
++  }
++  history.push_back(std::move(current));
+   int selected=-1;
+   for(size_t i=0;i<records.size();++i) {
+     auto& r=records[i];
+-    const auto& live=r.predicted;
+-    auto excluded=[&](const HeadingEvidence& other) {
+-      return other.conflict()>=6 && other.ratio()<=.40 && live.ratio()-other.ratio()>=.25;
+-    };
+-    bool supported=structure[i] && live.support()>=6 && live.ratio()>=.75 && live.sectors>=3 &&
+-        r.visual!=Vote::Conflict && excluded(r.opposite);
+-    for(size_t j=0;j<records.size() && supported;++j)if(i!=j) {
+-      const auto& other=records[j];
+-      supported=other.visual!=Vote::Support && excluded(other.predicted);
+-    }
+-    if(!supported) {
+-      r.views=r.scans=0;r.first_scan=0;
+-      continue;
+-    }
+-    if(!r.scans) {
+-      r.first_scan=packet.scan_id;r.first_view=motion.pose;r.views=r.scans=1;
+-      continue;
+-    }
+-    const auto delta=r.first_view.inverse()*motion.pose;
+-    const double displacement=delta.translation().norm(),angle=Eigen::AngleAxisd(delta.linear()).angle();
+-    if(displacement>=cfg.motion_parallax || angle>=cfg.stationary_rotation_deg*kPi/180.)r.views=2;
+-    const bool stationary=!cfg.motion_query && motion.velocity.norm()<=.05 &&
+-        displacement<=cfg.stationary_translation && angle<=cfg.stationary_rotation_deg*kPi/180.;
+-    // At rest, a second distinct scan may repeat the conclusion, but it is
+-    // not a second viewpoint. Require spatially separated structure as well.
+-    if(r.views<2 && !(stationary && live.depth_span>=4.))continue;
+-    ++r.scans;
++    if(r.visual==Vote::Conflict)continue;
++    Views strong;
++    int balance=0;
++    for(const auto& row:history) {
++      const auto& a=row.observations[i];
++      balance+=a.predicted.support-a.predicted.conflict;
++      if(a.structured && a.predicted.support>=6 && a.predicted.ratio()>=.75)
++        strong.add(cfg,row,a.deep);
++    }
++    r.strong_scans=strong.count;
++    if(!strong.count)continue;
++    // Compare every rival separately, including the virtual reverse at
++    // the launch pose. Require repeated, unbalanced counterevidence. A
++    // symmetric pair cannot win through ordering or an early lucky scan.
++    for(size_t j=0;j<records.size();++j) {
++      if(i!=j && records[j].visual==Vote::Support)continue;
++      Views against;
++      int contrary=0;
++      for(const auto& row:history) {
++        const auto& a=row.observations[i];
++        const auto& b=i==j?a.opposite:row.observations[j].predicted;
++        if(excludes(a.predicted,b))against.add(cfg,row,a.deep);
++        if(excludes(b,a.predicted))++contrary;
++      }
++      if(!against.confirmed() || against.count<=contrary)continue;
++      if(i==j)r.reverse_excluded=true;
++      else ++r.excluded_places;
++    }
++    // Preserve the first completely decisive scan for corridor re-query
++    // suppression. A partial comparison alone must not inhibit a re-query.
++    const auto& live=history.back().observations[i];
++    bool decisive=live.structured && live.predicted.ratio()>=.75 && excludes(live.predicted,live.opposite);
++    for(size_t j=0;j<records.size() && decisive;++j)if(i!=j)
++      decisive=records[j].visual!=Vote::Support && excludes(live.predicted,history.back().observations[j].predicted);
++    if(decisive) {
++      r.first_scan=packet.scan_id;r.first_view=motion.pose;r.scans=r.views=1;
++    }
++    if(!strong.confirmed() || !r.reverse_excluded || r.excluded_places+1!=int(records.size()) ||
++       balance<=0 || live.predicted.support<6 || live.predicted.support<=live.predicted.conflict)continue;
++    r.scans=strong.count;r.views=strong.separated?2:1;
++    r.first_scan=strong.first->scan;r.first_view=strong.first->pose;
++    if(selected!=-1)return -1;
+     selected=int(i);
+   }
+   return selected;
+ }
++
+ }
+ 
+ void DirectionalComparison::compare(const Config& cfg,const PriorMapManager& map,const Packet& packet,
+@@ -505,7 +587,7 @@
+   scan_id=packet.scan_id;
+   Evidence visual;
+   std::array<int64_t,2> sources{{-1,-1}};
+-  try { visual=independentVisual(cfg,*map.evidence(),images,launch,packet.stamp,session,cancel,sources); }
++  try { visual=independentVisual(cfg,*map.evidence(),images,launch,packet.stamp,session,cancel,sources,image_results); }
+   catch(const cv::Exception&) {visual={};}
+   // The rolling image window may forget an independently verified place.
+   // Keep the first anchor and any disagreement until the attempt is reset.
+@@ -541,7 +623,7 @@
+     }
+   }
+   const Eigen::AngleAxisd reverse(kPi,map.metadata().gravity.normalized());
+-  auto score=[&](const Packet& observation,std::vector<DirectionalEvidence>& records) {
++  auto score=[&](const Packet& observation,std::vector<DirectionalEvidence>& records,std::deque<Row>& rows) {
+     std::vector<uint8_t> structure(candidates.size());
+     for(size_t i=0;i<candidates.size();++i) {
+       if(cancel.load())return -1;
+@@ -551,7 +633,7 @@
+       records[i].predicted=scoreRays(cfg,*map.evidence(),observation,motion,anchor,cancel,&structure[i]);
+       records[i].opposite=scoreRays(cfg,*map.evidence(),observation,motion,counter,cancel);
+     }
+-    return cancel.load()?-1:evaluateViews(cfg,observation,motion,records,structure);
++    return cancel.load()?-1:evaluateViews(cfg,observation,motion,records,structure,rows);
+   };
+   if(!cfg.query_record_dir.empty()) {
+     // Counterfactual replay of exactly the same candidates, motion and
+@@ -559,9 +641,10 @@
+     Packet control;
+     control.scan_id=packet.scan_id;control.stamp=packet.stamp;
+     auto replay=evidence;
+-    winner_without_far=score(control,replay);
+-  }
+-  winner=score(packet,evidence);
++    std::deque<Row> empty;
++    winner_without_far=score(control,replay,empty);
++  }
++  winner=score(packet,evidence,history);
+ }
+ 
+ void DirectionalComparison::compareLegacy(const Config& cfg,const PriorMapManager& map,const Packet& packet,
+--- a/src/sa_livo/src/localization_manager.cpp
++++ b/src/sa_livo/src/localization_manager.cpp
+@@ -265,6 +265,8 @@
+          <<",\"unknown\":"<<r.predicted.bands[0].unknown+r.predicted.bands[1].unknown
+          <<",\"opposite_support\":"<<r.opposite.support()<<",\"opposite_conflict\":"<<r.opposite.conflict()
+          <<",\"visual\":"<<quote(r.visual==VisualVote::Support?"support":r.visual==VisualVote::Conflict?"conflict":"unknown")
++         <<",\"strong_scans\":"<<r.strong_scans<<",\"excluded_places\":"<<r.excluded_places
++         <<",\"reverse_excluded\":"<<(r.reverse_excluded?"true":"false")
+          <<",\"views\":"<<r.views<<",\"scans\":"<<r.scans<<",\"first_scan\":"<<r.first_scan
+          <<",\"sectors\":"<<r.predicted.sectors<<",\"depth_span\":"<<r.predicted.depth_span<<",\"bands\":";
+       bands(r.predicted);out<<",\"opposite_bands\":";bands(r.opposite);out<<'}';
+@@ -875,6 +877,32 @@
+   if(++verified_frames_==2)confirmed_=std::move(task);
+ }
+ 
++bool RelocalizationManager::hasConfirmedAtBoundary() const {
++  return config_.async_verify_en && state_==State::VERIFYING && confirmed_ && !recovery_delivered_ &&
++         confirmed_->packet.stamp==processed_stamp_ && confirmed_->packet.scan_id==last_scan_id_;
++}
++
++bool RelocalizationManager::takeConfirmedAtBoundary(uint64_t propagation_version,double now) {
++  // poll() may finish the second fit between scans. Only use its own
++  // boundary while it is still current. Once advanced, ingest() must
++  // propagate the fit through the continuous local motion as usual.
++  if(!hasConfirmedAtBoundary())return false;
++  const auto& task=*confirmed_;
++  if(propagation_version!=task.packet.propagation_version || propagation_version!=propagation_version_ ||
++     task.generation!=generation_ || task.session!=query_session_ || task.epoch!=sensor_epoch_ ||
++     task.version!=candidate_version_ || task.binding!=config_.evidence_sha256) {
++    failed("stale verification at recovery boundary");
++    return false;
++  }
++  if(!std::isfinite(now) || now-processed_stamp_>config_.sensor_timeout ||
++     task.age()>config_.sensor_timeout || expired(processed_stamp_)) {
++    failed("expired final scan at recovery boundary");
++    return false;
++  }
++  if(now<processed_stamp_)return false;
++  return recover(task.packet,task.motion.pose,config_.motion_query || config_.continue_after_motion);
++}
++
+ bool RelocalizationManager::recover(const Packet& current,const Eigen::Isometry3d& relative,bool track_motion) {
+   if(!confirmed_ || recovery_delivered_)return false;
+   const auto& verified=*confirmed_;
+--- a/src/sa_livo/tests/directional_evidence.h
++++ b/src/sa_livo/tests/directional_evidence.h
+@@ -78,6 +78,57 @@
+   return manager.processedStamp();
+ }
+ } // namespace directional_test
++inline void SplitViewExclusions() {
++  using namespace directional_test;
++  auto cfg=fixture::config();
++  cfg.multi_hypothesis_en=cfg.direction_check_en=true;
++  cfg.query_record_dir="counterfactual";
++  const Pose truth=fixture::truth();
++  Pose rival=truth;
++  rival.translation().y()+=120.;
++  auto point=[](int group,int i)->Vec {
++    return Eigen::AngleAxisd(.08*group,Vec::UnitZ())*endpoint(i);
++  };
++  auto data=std::make_shared<MapEvidence>();
++  for(int group:{0,1})for(int i=0;i<12;++i) {
++    const auto xyz=point(group,i);
++    const int id=group*12+i;
++    data->addRay(truth.translation(),truth*xyz,1,id);
++    // Only A sees the reverse obstruction. Only B sees the remote one.
++    const Pose blocked=group?rival:opposite(truth);
++    const Vec hit=blocked*(xyz*.73);
++    data->addRay(blocked.translation(),hit,2,id);
++    data->addRay(blocked.translation()+Vec(.13,0.,0.),hit,3,id);
++  }
++  auto map=EvidenceFixture::map(data);
++  const std::atomic<bool> cancel{false};
++  enum Mode { Split, NoB, UnknownPlace, Duplicate, NoCurrent, NoParallax, NewPlace, Veto };
++  for(auto mode:{Split,NoB,UnknownPlace,Duplicate,NoCurrent,NoParallax,NewPlace,Veto}) {
++    DirectionalComparison comparison;
++    std::vector<MatchResult> places(2);
++    places[0].T_map_lidar=rival;
++    places[1].T_map_lidar=truth;
++    if(mode==UnknownPlace)places[0].T_map_lidar.translation().x()+=120.;
++    cfg.motion_query=mode==NoParallax;
++    for(int i=0;i<4;++i) {
++      Packet p;
++      p.scan_id=(mode==Duplicate && i==3)?3:i+1;
++      p.stamp=1.+.1*i;
++      if(mode==NewPlace && i==3)places.emplace_back();
++      if(mode==Veto && i==3)comparison.visual_conflict=true;
++      if(!(mode==NoCurrent && i==3))for(int j=0;j<12;++j)
++        p.independent.push_back({p.scan_id,uint64_t(j),p.stamp,Vec::Zero(),point(mode==NoB?0:i%2,j)});
++      comparison.compare(cfg,*map,p,LocalMotion{},places,{},.5,1,cancel);
++      REQUIRE(comparison.winner_without_far==-1);
++      if(mode==Split && i==3) {
++        REQUIRE(comparison.evidence[1].predicted.support()>=6);
++        REQUIRE(comparison.evidence[0].predicted.conflict()>=6);
++        REQUIRE(comparison.evidence[1].opposite.conflict()<6);
++        REQUIRE(comparison.winner==1);
++      } else REQUIRE(comparison.winner==-1);
++    }
++  }
++}
+ 
+ inline void RejectSingleSurface() {
+   using namespace directional_test;
+--- a/src/sa_livo/tests/relocalization_lifecycle_test.cpp
++++ b/src/sa_livo/tests/relocalization_lifecycle_test.cpp
+@@ -72,12 +72,14 @@
+ void TwoFreshScansAfterDecision() {
+   using namespace directional_test;
+   const auto source=fixture::cloud("query");
+-  enum Check {Fresh,Version,Expired,Correction,Timeout,Reordered,DelayedCurrent,MotionLimit,LatePoll,LateDelivery};
+-  for(auto scenario:{Fresh,Version,Expired,Correction,Timeout,Reordered,DelayedCurrent,MotionLimit,LatePoll,LateDelivery}) {
++  enum Check {Fresh,Version,Expired,Correction,Timeout,Reordered,DelayedCurrent,MotionLimit,LatePoll,LateDelivery,
++              AtBoundary,RevisionChanged,StreamGap,NewSession,ClockReset,LateBoundary,StaleSensor};
++  for(auto scenario:{Fresh,Version,Expired,Correction,Timeout,Reordered,DelayedCurrent,MotionLimit,LatePoll,LateDelivery,
++                     AtBoundary,RevisionChanged,StreamGap,NewSession,ClockReset,LateBoundary,StaleSensor}) {
+     auto cfg=fixture::config();
+     if(scenario==Fresh)cfg.query_record_dir=fixture::output("commit_log").string();
+     cfg.direction_check_en=cfg.multi_hypothesis_en=true;
+-    cfg.continue_after_motion=scenario==DelayedCurrent || scenario==MotionLimit;
++    cfg.continue_after_motion=scenario==DelayedCurrent || scenario==MotionLimit || scenario>=AtBoundary;
+     cfg.async_verify_en=cfg.continue_after_motion || scenario==Expired || scenario==LatePoll || scenario==LateDelivery;
+     if(scenario==Timeout)cfg.match_timeout=.3;
+     // Perturb the near-field fit independently of local odometry and far evidence.
+@@ -107,13 +109,14 @@
+     }
+     REQUIRE(!manager.ingest(first));
+     drain();
++    REQUIRE(!manager.takeConfirmedAtBoundary(0,first.stamp));
+     if(scenario==Correction) {
+       REQUIRE(manager.state()!=State::VERIFYING && !manager.valid());
+       REQUIRE(manager.reason().find("translation correction")!=std::string::npos);
+       continue;
+     }
+     REQUIRE(!manager.ingest(first));
+-    auto second=packet(start+.4,source,scenario==DelayedCurrent?.04:0.);
++    auto second=packet(start+.4,source,(scenario==DelayedCurrent || scenario==AtBoundary)?.04:0.);
+     if(scenario==Version)second.propagation_version=1;
+     if(scenario==Fresh) {
+       auto duplicate=first;duplicate.stamp=start+.35;
+@@ -139,6 +142,32 @@
+     // includes completed work awaiting polling and confirmation awaiting use.
+     if(scenario==LatePoll)std::this_thread::sleep_for(std::chrono::milliseconds(600));
+     drain();
++    if(scenario>=AtBoundary) {
++      // A ready second fit can be taken before consuming another scan, even
++      // if the next inter-scan displacement would exceed the carry limit.
++      REQUIRE(manager.hasConfirmedAtBoundary() && !manager.valid());
++      REQUIRE(!manager.takeConfirmedAtBoundary(0,second.stamp-.001));
++      REQUIRE(manager.hasConfirmedAtBoundary());
++      if(scenario==NewSession)manager.request("manual request");
++      if(scenario==ClockReset)manager.clockReset();
++      if(scenario==StreamGap)manager.sensorWait("IMU gap");
++      if(scenario==LateBoundary)std::this_thread::sleep_for(std::chrono::milliseconds(600));
++      const double now=second.stamp+(scenario==LateBoundary?-.001:scenario==StaleSensor?.6:0.);
++      REQUIRE(manager.takeConfirmedAtBoundary(scenario==RevisionChanged?1:0,now)==(scenario==AtBoundary));
++      REQUIRE(!manager.hasConfirmedAtBoundary() && !manager.takeConfirmedAtBoundary(0,second.stamp));
++      REQUIRE(manager.processedStamp()==(scenario==ClockReset?-1.:second.stamp) && !manager.valid());
++      if(scenario==AtBoundary) {
++        const auto& recovery=manager.recovery();
++        REQUIRE(recovery.stamp==second.stamp && recovery.session==manager.querySession());
++        REQUIRE(recovery.match.success && recovery.moving && recovery.velocity_variance>0.);
++        REQUIRE((recovery.match.T_map_lidar.translation()-fixture::truth()*Vec(.04,0.,0.)).norm()<.025);
++        manager.committed(recovery.stamp);
++        REQUIRE(manager.state()==State::RECOVERING && !manager.valid());
++      } else {
++        REQUIRE(!manager.recovery().match.success && manager.state()!=State::VERIFYING);
++      }
++      continue;
++    }
+     if(scenario==LateDelivery) {
+       std::this_thread::sleep_for(std::chrono::milliseconds(600));
+       REQUIRE(!manager.ingest(packet(start+.5,source)));
+--- a/src/sa_livo/tests/relocalization_pipeline_test.cpp
++++ b/src/sa_livo/tests/relocalization_pipeline_test.cpp
+@@ -517,6 +517,7 @@
+   ros::init(argc,argv,"relocalization_pipeline_test",ros::init_options::AnonymousName);
+   return test_support::run(argc,argv,{
+     {"AmbiguityAndUnknownEvidence",AmbiguityAndUnknownEvidence},
++    {"SplitViewExclusions",SplitViewExclusions},
+     {"RangeAndViewConsistency",RangeAndViewConsistency},{"IndependentVisualVotes",IndependentVisualVotes},
+     {"EmptySearchVisualRecall",EmptySearchVisualRecall},
+     {"CanonicalReverseDescriptors",CanonicalReverseDescriptors},

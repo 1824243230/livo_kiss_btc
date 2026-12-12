@@ -1,0 +1,15 @@
+# Additional attempts allow a moving sensor to reach a distinctive junction.
+# All geometric, ambiguity and independent-scan checks remain mandatory.
+localization:
+  gravity_search: true
+  continue_after_motion: true
+  max_attempts: 8
+  retry_delay: 2.0
+  reset_velocity_std: 0.4
+  reset_gravity_std: 0.01
+  reset_acc_bias_std: 0.02
+preprocess:
+  filter_size_surf: 0.25
+lio:
+  voxel_size: 0.8
+  n_pca: 12

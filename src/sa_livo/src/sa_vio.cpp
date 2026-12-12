@@ -10,10 +10,32 @@
 #include <omp.h>
 #include <cmath>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace
 {
+inline bool textured(const std::array<float,SA_PATCH_NUM>& samples)
+{
+  const auto range=std::minmax_element(samples.begin(),samples.end());
+  return *range.second-*range.first>=3.f;
+}
+
+// A direct residual is only meaningful when the patch represents the same
+// surface. The mean alone cannot distinguish two opposite gradients.
+inline double patchCorrelation(const std::array<float,SA_PATCH_NUM>& a,
+                               const std::array<float,SA_PATCH_NUM>& b)
+{
+  double sa=0.,sb=0.,aa=0.,bb=0.,ab=0.;
+  for(int k=0;k<SA_PATCH_NUM;++k) {
+    const double x=a[k], y=b[k];
+    sa+=x; sb+=y; aa+=x*x; bb+=y*y; ab+=x*y;
+  }
+  const double va=aa-sa*sa/SA_PATCH_NUM, vb=bb-sb*sb/SA_PATCH_NUM;
+  if(va<1e-6 || vb<1e-6) return 0.;
+  return std::min(1.,(ab-sa*sb/SA_PATCH_NUM)/std::sqrt(va*vb));
+}
+
 inline double clampVal(double v, double lo, double hi) { return std::min(std::max(v, lo), hi); }
 
 // ⌊v⌋_× skew-symmetric matrix
@@ -232,6 +254,10 @@ bool SAVioManager::estimateAffine(const cv::Mat &img_cur, const StatesGroup &x0,
 
     std::array<float, SA_PATCH_NUM> cur;
     sampleCross(img_cur, px, cur);
+    // Do not let a masked / textureless patch determine brightness for
+    // its still-visible neighbours.
+    if(cfg_.local_quality_en && (!textured(cur) || !textured(obs.ref_intensities) ||
+        patchCorrelation(cur,obs.ref_intensities)<.8)) continue;
     const double w = cfg_.affine_equal_weight ? 1.0 : obs.ref_grad_mag;
     for (int k = 0; k < SA_PATCH_NUM; k++)
     {
@@ -287,12 +313,14 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
   out.reset();
   q = 0.0;
   n_valid_ = n_rej_ = 0;
+  local_={};
+  if(cfg_.local_quality_en) q_last_=rrms_last_=0.;
   used_points_.clear();
   int g_proj = 0, g_view = 0, g_plx = 0, g_abs = 0, g_chi2 = 0;
   res_mean_ = 0.0;
   res_cnt_ = 0;
 
-  if (cam_ == nullptr) return false;
+  if (cam_ == nullptr || img_in.empty()) return false;
 
   // Resize to the camera-model resolution: all projection coordinates come
   // from the scaled camera model (e.g. 1280x1024 -> 640x512 at scale 0.5).
@@ -321,6 +349,7 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
   for (auto &f : window_)
   {
     double rrms_frame = 0.0;
+    if(cfg_.local_quality_en) { f.alpha=1.; f.beta=0.; f.wcam=1.; }
     estimateAffine(img_gray_, x0, f, rrms_frame);
   }
 
@@ -439,6 +468,9 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
     }
   }
 
+  std::map<std::pair<int,int>,int> blocks;
+  std::set<std::array<int64_t,3>> accepted_depths;
+  std::set<std::pair<int,int>> accepted_pixels;
   std::mutex mtx;
   int idx = 0;
   for (const auto &f : window_)
@@ -451,10 +483,13 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
 
       // gate (i): projection validity (depth > dmin, in frame)
       if (!t.valid) { n_rej_++; g_proj++; continue; }
+      if(cfg_.local_quality_en && (!textured(t.cur) || !textured(obs.ref_intensities))) {
+        ++n_rej_; ++local_.texture; continue;
+      }
 
       const double alpha = f.alpha, beta = f.beta;
       double rrms = 0.0;
-      if (!cfg_.rrms_after_gates)
+      if (cfg_.local_quality_en || !cfg_.rrms_after_gates)
       {
         // Scene-level RRMS is evaluated for every successful projection before
         // any view/parallax/residual gate (current default).
@@ -468,6 +503,9 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
         sum_rrms += rrms;
         sum_rrms_n++;
       }
+
+      const double correlation=cfg_.local_quality_en?patchCorrelation(t.cur,obs.ref_intensities):1.;
+      if(correlation<.8) { ++n_rej_; ++g_abs; continue; }
 
       // gate (ii): view angle |n·d̂| > cos θmax
       {
@@ -532,7 +570,7 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
       const M3D R0 = x0.rot_end;
       const M3D Rcw = Rci_ * R0.transpose();
       M3D cov_w_used = obs.sigma_w;
-      if (cfg_.sigma2_live_cov)
+      if (!cfg_.local_quality_en && cfg_.sigma2_live_cov)
       {
         const M3D cross = hat(obs.point_i);
         const M3D Rwl = R0 * Rli_.transpose();
@@ -548,7 +586,12 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
       const M3D cov_c = Rcw * cov_w_used * Rcw.transpose();
       const double sigpx2 = cfg_.sigma_px * cfg_.sigma_px *
                             (cfg_.patch_mean_noise_en ? (1.0 / SA_PATCH_NUM) : 1.0);
-      const double sigma2 = sigpx2 + (grad_3d * cov_c * grad_3d.transpose()).value();
+      // Pixel registration error is shared by the entire cross, unlike
+      // independent intensity noise. A half-pixel standard deviation keeps
+      // high-gradient patches from dominating the other sensors.
+      const double alignment=cfg_.local_quality_en?
+          .25*(gx_v*gx_v+gy_v*gy_v)+rrms*rrms/SA_PATCH_NUM:0.;
+      const double sigma2 = sigpx2 + (grad_3d * cov_c * grad_3d.transpose()).value()+alignment;
       const double sigma2_eff = (cfg_.adaptive_noise_en && s_emp > 0.0)
           ? std::max(sigma2, s_emp * s_emp)
           : sigma2;
@@ -557,9 +600,9 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
       dbg_sigma_n++;
 
       // gate (v): χ² innovation gate r²/σ² ≤ τV
-      if (res * res / std::max(sigma2_eff, 1e-6) > cfg_.chi2_thres) { n_rej_++; g_chi2++; continue; }
+      if (!cfg_.local_quality_en && res * res / std::max(sigma2_eff, 1e-6) > cfg_.chi2_thres) { n_rej_++; g_chi2++; continue; }
 
-      if (cfg_.rrms_after_gates)
+      if (!cfg_.local_quality_en && cfg_.rrms_after_gates)
       {
         double sum_sq = 0.0;
         for (int k = 0; k < SA_PATCH_NUM; k++)
@@ -593,7 +636,32 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
                  : 1.0)
           : 1.0;
       const double wdec = 1.0 / std::max(obs.nused, 1);
-      const double w = whub * f.wcam * wdec / sigma2_eff;
+      double w = whub * f.wcam * wdec / sigma2_eff;
+      if(cfg_.local_quality_en) {
+        const double innovation=sigma2_eff+(h*x0.cov.topLeftCorner<6,6>()*h.transpose()).value();
+        if(!(innovation>0.) || !(w>0.) || !std::isfinite(w) || !std::isfinite(innovation) ||
+           res*res>cfg_.chi2_thres*innovation || !h.allFinite() || h.squaredNorm()<1e-12) {
+          ++n_rej_; ++g_chi2; continue;
+        }
+        // Shared depth anchors (10 cm world cell) and overlapping target
+        // patches must not become independent tracks across reference frames.
+        const auto& p=obs.pos_w;
+        const std::array<int64_t,3> depth{{std::llround(10*p.x()),std::llround(10*p.y()),std::llround(10*p.z())}};
+        const auto pixel=std::make_pair(int(t.px.x()/4),int(t.px.y()/4));
+        const auto block=std::make_pair(int(t.px.x()/32),int(t.px.y()/32));
+        auto& count=blocks[block];
+        if(accepted_depths.count(depth) || accepted_pixels.count(pixel) || count>=4) {
+          ++n_rej_; ++local_.duplicate; continue;
+        }
+        accepted_depths.insert(depth); accepted_pixels.insert(pixel);
+        if(++count==1) ++local_.blocks;
+        const double scale=std::max(cfg_.delta_rms,1.);
+        const double agreement=(correlation-.8)/.2;
+        w*=agreement*agreement/(count*(1.+rrms*rrms/(scale*scale)));
+        // Reference frame and observation index are stable within a session.
+        local_.support_hash^=(uint64_t(uint32_t(frame_id))<<32)|uint32_t(&obs-f.obs.data());
+        local_.support_hash*=1099511628211ULL;
+      }
 
       // Accumulate (ΛV, bV) — sign convention: b += w·hᵀ·(−r)
       mtx.lock();
@@ -648,7 +716,10 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
     else if (rho > cfg_.rho_min)
       qrej = (cfg_.rho_max - rho) / std::max(cfg_.rho_max - cfg_.rho_min, 1e-6);
   }
-  q = qrms * qcnt * qrej;
+  local_.visibility=g_proj;
+  local_.photometric=g_abs+g_chi2;
+  local_.geometry=g_view+g_plx;
+  q = cfg_.local_quality_en ? qcnt*std::min(1.,local_.blocks/4.) : qrms*qcnt*qrej;
   q_last_ = q;
 
   // Per-frame diagnostics are required by the fail-closed replay harness: they

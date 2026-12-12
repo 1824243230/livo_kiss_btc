@@ -1,4 +1,5 @@
 #include "mapper_fixture.h"
+#include <filesystem>
 #include <cv_bridge/cv_bridge.h>
 #include <opencv2/imgcodecs.hpp>
 #include <vikit/pinhole_camera.h>
@@ -267,6 +268,125 @@ void sparseVoxelExtent() {
   REQUIRE(std::abs(filtered.front().x-.02f)<1e-5 && std::abs(filtered.front().intensity-3.f)<1e-5);
   REQUIRE(std::abs(filtered.back().x-1000.02f)<1e-3 && std::abs(filtered.back().intensity-7.f)<1e-5);
 }
+void BiasAndGravityTrace() {
+  auto mapper=makeTestMapper();
+  auto& imu=*mapper->p_imu;
+  imu.set_stationary_init(true,.1,.05,.1);
+  imu.set_imu_init_frame_num(10);
+  for(int phase=0;phase<3;++phase) {
+    LidarMeasureGroup event;
+    event.lio_vio_flg=LIO;
+    MeasureGroup m;
+    for(int i=0;i<16;++i) {
+      auto msg=boost::make_shared<sensor_msgs::Imu>();
+      msg->header.stamp.fromNSec(10000000000ULL+phase*200000000ULL+i*10000000ULL);
+      msg->linear_acceleration.z=G_m_s2+(phase==0?2.:0.);
+      msg->angular_velocity.x=phase==1?.6:.012;
+      m.imu.push_back(msg);
+    }
+    m.lio_time=m.imu.back()->header.stamp.toSec();
+    event.measures.push_back(m);
+    REQUIRE(imu.Process2(event,mapper->_state,mapper->feats_undistort)==ImuProcess::Result::Initializing);
+    REQUIRE(imu.imu_need_init==(phase!=2));
+    REQUIRE(std::abs(mapper->_state.bias_g.x()-(phase==2?.012:0.))<1e-10);
+  }
+  REQUIRE(std::abs(mapper->_state.gravity.z()+G_m_s2)<1e-10);
+  REQUIRE(imu.initializationWindow().first>=10400000000ULL);
+  REQUIRE(imu.initializationWindow().second==10550000000ULL);
+  mapper->state_propagat=mapper->_state;
+  runVisualUpdate(*mapper);
+  auto before=mapper->_state;
+  mapper->sa_vio=std::make_shared<SAVioManager>();
+  MeasureGroup event;
+  event.image_header_ns=10600000001ULL;
+  event.image_correction_ns=-1;
+  event.vio_time=10.6;
+  mapper->LidarMeasures.measures.push_back(event);
+  mapper->recordLivoFrame(InfoForm6{},0.,0.);
+  const auto path=std::filesystem::temp_directory_path()/("bias-trace-"+std::to_string(ros::WallTime::now().toNSec()));
+  mapper->evaluation_output_dir_=path.string();
+  mapper->record_observations_=true;
+  mapper->initializeLoopClosure();
+  mapper->recordLivoFrame(InfoForm6{},0.,0.);
+  mapper->observation_stream_.flush();
+  REQUIRE(mapper->_state.cov==before.cov && mapper->_state.bias_g==before.bias_g &&
+          mapper->_state.gravity==before.gravity && mapper->_state.pos_end==before.pos_end);
+  std::ifstream trace(path/"observations.csv");
+  std::string header,row;
+  REQUIRE(std::getline(trace,header) && std::getline(trace,row));
+  REQUIRE(header.find("innovation")!=std::string::npos && header.find("correction")!=std::string::npos);
+  const std::string identity="10600000000,10600000001,-1,";
+  REQUIRE(row.find(identity)==0 && std::abs(std::stod(row.substr(identity.size()))-.012)<1e-10);
+  REQUIRE(row.find(",10550000000,")!=std::string::npos);
+  REQUIRE(std::count(header.begin(),header.end(),',')==std::count(row.begin(),row.end(),','));
+  mapper->revokeImuLocked("test discontinuity");
+  REQUIRE(!mapper->commitEstimate());
+  std::filesystem::remove_all(path);
+}
+void QualityAdmissionAndContinuity() {
+  auto mapper=makeTestMapper();
+  auto& m=*mapper->voxelmap_manager;
+  m.config_setting_.observability_en_=true;
+  m.config_setting_.adaptive_support_en_=false;
+  mapper->LidarMeasures.last_lio_update_time=1.;
+  auto frame=[&](int surfaces) {
+    mapper->feats_down_body->clear();
+    for(int k=0;k<surfaces;++k) for(int i=-18;i<=18;++i) for(int j=-18;j<=18;++j) {
+      PointType p{};
+      p.data[k]=2.25;
+      p.data[(k+1)%3]=i*.06;
+      p.data[(k+2)%3]=j*.06;
+      mapper->feats_down_body->push_back(p);
+    }
+    m.feats_down_size_=mapper->feats_down_size=mapper->feats_down_body->size();
+    mapper->estimateJoint(nullptr,0.);
+    mapper->_state=m.state_;
+    REQUIRE(mapper->commitEstimate());
+    // Give the withheld frame a uniquely identifiable, distant point.
+    if(surfaces==1) {
+      REQUIRE(!m.pv_list_.empty());
+      auto marker=m.pv_list_.front();
+      marker.point_w=V3D::Constant(100.5*m.config_setting_.max_voxel_size_);
+      m.pv_list_.push_back(marker);
+    }
+    mapper->admitFrame();
+    mapper->LidarMeasures.last_lio_update_time+=.1;
+  };
+  frame(3);
+  REQUIRE(!m.lastUpdateSucceeded() && m.map_update_blocked_);
+  REQUIRE(m.voxel_map_.empty() && mapper->provisional_map_);
+  frame(3);
+  REQUIRE(m.lastUpdateSucceeded() && !m.map_update_blocked_);
+  REQUIRE(!m.voxel_map_.empty() && !mapper->provisional_map_);
+  const auto count=m.voxel_map_.size();
+  auto contents=[&] {
+    std::map<const VoxelOctoTree*,std::vector<double>> result;
+    std::function<void(const VoxelOctoTree*)> visit=[&](const VoxelOctoTree* node) {
+      if(!node) return;
+      auto& stats=result[node];
+      stats={double(node->n_stats_),double(node->temp_points_.size()),double(node->new_points_)};
+      stats.insert(stats.end(),node->s1_.data(),node->s1_.data()+3);
+      stats.insert(stats.end(),node->S2_.data(),node->S2_.data()+9);
+      for(auto child:node->leaves_) visit(child);
+    };
+    for(const auto& kv:m.voxel_map_) visit(kv.second);
+    return result;
+  };
+  const auto saved=contents();
+  const auto generation=mapper->estimate_generation_;
+  frame(1);
+  REQUIRE(m.lastUpdateSucceeded() && m.map_update_blocked_);
+  REQUIRE(mapper->estimate_generation_==generation+1);
+  REQUIRE(m.voxel_map_.size()==count);
+  REQUIRE(contents()==saved);
+  frame(0);
+  REQUIRE(!m.lastUpdateSucceeded() && m.map_update_blocked_ && m.voxel_map_.size()==count);
+  REQUIRE(contents()==saved);
+  frame(3);
+  REQUIRE(m.lastUpdateSucceeded() && !m.map_update_blocked_);
+  REQUIRE(m.voxel_map_.count(VOXEL_LOCATION(100,100,100))==0);
+  REQUIRE(!mapper->provisional_map_);
+}
 void featureOverlay() {
   auto mapper=makeTestMapper();
   vk::PinholeCamera camera(64,64,1.,40,40,32,32);
@@ -304,10 +424,12 @@ void featureOverlay() {
 }
 int main(int argc,char** argv) {
   ros::init(argc,argv,"replay_runtime_test",ros::init_options::AnonymousName);
-  return test_support::run(argc,argv,{{"CompressedCamShift",compressedCamShift},{"PinnedImageAcrossCallbacks",pinImage},{"PendingVioAtEof",pendingAtEof},
+  return test_support::run(argc,argv,{
+    {"BiasAndGravityTrace",BiasAndGravityTrace},{"CompressedCamShift",compressedCamShift},{"PinnedImageAcrossCallbacks",pinImage},{"PendingVioAtEof",pendingAtEof},
     {"CameraBeforeFirstScan",cameraBeforeFirstScan},{"ReserveOnlyConsumedScans",futureReserve},{"CameraGapUsesBoundedLioEvents",cameraGap},
     {"OrganizedScanAcrossCameras",organizedScanAcrossCameras},{"DeskewUsesSampleInterval",deskewUsesSampleInterval},
     {"CarrySurvivesLivoLioTransitions",carryAcrossGap},{"MappingQueueHasFiniteLimit",queueLimit},
     {"ImuQueueHasFiniteLimit",imuLimit},{"SparseVoxelExtentPreservesResolution",sparseVoxelExtent},
+    {"QualityAdmissionAndContinuity",QualityAdmissionAndContinuity},
     {"FeatureOverlayKeepsColorImageRaw",featureOverlay}});
 }

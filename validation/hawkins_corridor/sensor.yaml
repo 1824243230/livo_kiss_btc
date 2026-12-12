@@ -1,0 +1,116 @@
+common:
+  lid_topic: /velodyne_points
+  imu_topic: /imu/data
+  img_topic: /camera_1/image_rect
+  img_en: 1
+  lidar_en: 1
+  direct_bag_path: ''
+  img_compressed_en: false
+  image_valid_mask: /home/hyh/salivov1/validation/hawkins_corridor/input/valid_mask.png
+extrin_calib:
+  extrinsic_T:
+  - 0.08
+  - 0.029
+  - 0.03
+  extrinsic_R:
+  - 0.999991859723
+  - -0.000516138108
+  - 0.004001760674
+  - 0.000519624185
+  - 0.999999486419
+  - -0.000870145088
+  - -0.004001309504
+  - 0.000872217416
+  - 0.999991614344
+  Rcl:
+  - -0.021100446269
+  - -0.999556884512
+  - 0.020995375478
+  - 0.003617225929
+  - -0.021076238708
+  - -0.999771327774
+  - 0.99977081716
+  - -0.021019676167
+  - 0.004060341122
+  Pcl:
+  - 0.021313588207
+  - -0.04943888276
+  - -0.099277863986
+time_offset:
+  img_time_offset: 0.0
+  exposure_time_init: 0.0
+preprocess:
+  lidar_type: 2
+  scan_line: 16
+  scan_rate: 10
+  blind: 2.0
+  max_range: 150.0
+  point_filter_num: 3
+  feature_extract_enabled: false
+  filter_size_surf: 0.5
+  velodyne_time_scale: 1000.0
+imu:
+  imu_en: true
+  imu_int_frame: 30
+  stationary_init: true
+  stationary_duration: 1.0
+  stationary_gyro_max: 0.05
+  stationary_acc_std: 0.1
+  gravity_norm: 9.7946
+  acc_cov: 0.1
+  gyr_cov: 0.1
+  b_acc_cov: 0.0001
+  b_gyr_cov: 0.0001
+lio:
+  max_iterations: 4
+  dept_err: 0.02
+  beam_err: 0.05
+  min_eigen_value: 0.0025
+  voxel_size: 0.5
+  max_layer: 2
+  max_points_num: 50
+  layer_init_num:
+  - 5
+  - 5
+  - 5
+  - 5
+  - 5
+  adaptive_support_en: true
+  n_pca: 25
+  planarity_ratio_th: 0.05
+  min_eigen_abs: 0.01
+  freeze_min_points: 50
+  chi2_thres: 9.0
+  multi_scale_en: true
+  scale1_radius: 2.0
+  max_shell: 6
+saif:
+  sigma_min: 1.0
+  eps_pose_inflate: 0.01
+  conv_phi_deg: 0.01
+  conv_p_cm: 0.015
+local_map:
+  map_sliding_en: false
+  half_map_size: 100
+  sliding_thresh: 8.0
+uav:
+  imu_rate_odom: false
+  gravity_align_en: true
+publish:
+  dense_map_en: true
+  pub_effect_point_en: false
+  pub_plane_en: false
+  pub_scan_num: 5
+evo:
+  seq_name: hawkins_validation
+  pose_output_en: false
+pcd_save:
+  pcd_save_en: false
+  colmap_output_en: false
+  filter_size_pcd: 0.3
+  interval: -1
+evaluation:
+  enabled: true
+  save_relocalization_queries: true
+localization:
+  enabled: false

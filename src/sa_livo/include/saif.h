@@ -33,6 +33,9 @@
 #define SA_LIVO_SAIF_H
 
 #include <Eigen/Dense>
+#include <array>
+#include <map>
+#include <unordered_set>
 #include <vector>
 
 // 6-DoF information form: pose-block information matrix + information vector
@@ -87,8 +90,38 @@ struct FusedInfo6
   Eigen::Matrix<double, 6, 1> b_f;
   std::vector<double> eigenvals;         // λk before gating (ascending)
   std::vector<double> gate_weights;      // g(k)
+  int geometric_rank = 0, observable_rank = 0;
+  size_t supports = 0;
+  double mean_innovation = 0.;
+  Eigen::Matrix<double,6,1> lidar_gain = Eigen::Matrix<double,6,1>::Zero();
+  Eigen::Matrix<double,6,1> visual_gain = Eigen::Matrix<double,6,1>::Zero();
+  Eigen::Matrix<double,6,6> directions = Eigen::Matrix<double,6,6>::Zero();
   bool ok = false;
 };
+
+// One instance per linearization. Source IDs refer to the same downsampled
+// cloud throughout the iterated update. Spatial coordinates are in metres.
+class PlaneSupport6 {
+  struct Patch {
+    int count = 0;
+    Eigen::Vector3d normals = Eigen::Vector3d::Zero();
+    InfoForm6 info;
+  };
+  std::map<std::array<int,4>,Patch> patches_;
+  std::unordered_set<size_t> sources_;
+  double innovations_ = 0.;
+public:
+  bool add(size_t source, const Eigen::Vector3d& position_m,
+           const Eigen::Matrix<double,6,1>& h, double residual, double variance,
+           const Eigen::Matrix<double,6,6>& marginal, double chi2 = 9.);
+  size_t supports() const { return patches_.size(); }
+  double meanInnovation() const { return sources_.empty()?0.:innovations_/sources_.size(); }
+  InfoForm6 combined(double& normal_variance) const;
+};
+
+FusedInfo6 saifObservable(const PlaneSupport6& geometry, const InfoForm6& visual,
+                          double q, const Eigen::Matrix<double,6,6>& marginal,
+                          double tau, double reference_length, double lidar_scale = 1.);
 
 // Algorithm 1: Subspace-Aware Information Fusion (linear-clamp soft gate).
 //   ΛL, bL : LiDAR information form

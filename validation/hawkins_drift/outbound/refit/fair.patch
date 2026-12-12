@@ -1,0 +1,68 @@
+--- a/src/sa_livo/src/offline_factors.cpp
++++ b/src/sa_livo/src/offline_factors.cpp
+@@ -5,6 +5,7 @@
+ #include <Eigen/Eigenvalues>
+ #include <algorithm>
+ #include <array>
++#include <iostream>
+ #include <cstring>
+ #include <stdexcept>
+ 
+@@ -507,6 +508,42 @@
+     report.windows=linearize(graph,states,blocks);
+     for(auto& p:bundle.planes) old_planes.push_back(p.correction);
+     for(auto& v:bundle.tracks) old_tracks.push_back(v.world);
++  }
++  // Both reduced costs use fixed inertial states, identical associations
++  // and losses. Restore the original landmarks before the joint proposal.
++  auto profileGeometry=[&](double step,Vec3& after_refit)->bool {
++      const Vec3 unrefined=cost();
++      for(auto& state:states)
++        for(double* block:{state.q.coeffs().data(),state.p.data(),state.v.data(),state.bg.data(),state.ba.data()})
++          graph.SetParameterBlockConstant(block);
++      ceres::Solver::Options local_options;
++      local_options.num_threads=1;
++      local_options.linear_solver_type=ceres::SPARSE_NORMAL_CHOLESKY;
++      local_options.sparse_linear_algebra_library_type=ceres::EIGEN_SPARSE;
++      local_options.max_num_iterations=16;
++      local_options.function_tolerance=1.e-9;
++      ceres::Solver::Summary local_summary;
++      ceres::Solve(local_options,&graph,&local_summary);
++      for(auto& state:states)
++        for(double* block:{state.q.coeffs().data(),state.p.data(),state.v.data(),state.bg.data(),state.ba.data()})
++          if(block!=root.p.data())graph.SetParameterBlockVariable(block);
++      if(!local_summary.IsSolutionUsable())return false;
++      after_refit=cost();
++      if(std::abs(after_refit[0]-unrefined[0])>1.e-7)
++        throw std::runtime_error("fixed inertial state changed during landmark refit");
++      std::cerr<<"conditional-refit step="<<step<<" initial="<<report.initial.transpose()
++               <<" unrefined="<<unrefined.transpose()<<" refitted="<<after_refit.transpose()
++               <<" iterations="<<local_summary.iterations.size()<<"\n";
++      return true;
++  };
++  Vec3 initialProfile=report.initial;
++  if(guarded) {
++    if(!profileGeometry(0.,initialProfile))
++      throw std::runtime_error("invalid initial conditional geometry");
++    for(size_t i=0;i<old_planes.size();++i)bundle.planes[i].correction=old_planes[i];
++    for(size_t i=0;i<old_tracks.size();++i)bundle.tracks[i].world=old_tracks[i];
++    if((cost()-report.initial).norm()>1.e-7)
++      throw std::runtime_error("failed to restore joint-landmark initial state");
+   }
+   ceres::Solver::Options options;
+   options.num_threads=2;
+@@ -555,6 +592,14 @@
+         bundle.planes[i].correction=old_planes[i]+step*(planes[i]-old_planes[i]);
+       for(size_t i=0;i<tracks.size();i++)
+         bundle.tracks[i].world=old_tracks[i]+step*(tracks[i]-old_tracks[i]);
++      Vec3 trialProfile;
++      if(!profileGeometry(step,trialProfile))continue;
++      if(trialProfile[1]>initialProfile[1]+1.e-7 ||
++         trialProfile[2]>initialProfile[2]+1.e-7 ||
++         trialProfile.sum()>initialProfile.sum()+1.e-7) {
++        ++report.geometry_rejected;
++        continue;
++      }
+       double value;
+       if(!graph.Evaluate({},&value,nullptr,nullptr,nullptr) || !std::isfinite(value) ||
+          value>report.initial.sum()+1.e-7) continue;

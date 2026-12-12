@@ -1,8 +1,45 @@
 #include <kiss_matcher/ROBINMatching.hpp>
 #include "localization_fixture.h"
 #include "ncd_search_trace.h"
+#include "../src/gicp_target_search.h"
 #include <iostream>
 #include <stdexcept>
+
+// Equal-distance ties, the inclusive rejection boundary, and out-of-map
+// queries all have to preserve small_gicp's original nearest point.
+void packedSearchMatchesReference() {
+  using namespace sa_localization::detail;
+  std::vector<Eigen::Vector3d> points;
+  for(int i=-18;i<=18;++i)for(int j:{-4,0,4})for(int k:{-2,2})
+    points.emplace_back(i*.5,j,k);
+  auto cloud=std::make_shared<small_gicp::PointCloud>(points);
+  small_gicp::KdTreeBuilder builder;
+  builder.max_leaf_size=4;
+  const small_gicp::KdTree<small_gicp::PointCloud> tree(cloud,builder);
+  const TargetLayout layout(tree.kdtree);
+  const GicpTargetSearch packed(tree,1.,&layout);
+  size_t inside=0,outside=0,boundary=0;
+  for(int i=-44;i<=44;++i)for(double y:{-5.,-3.8,-.2,0.,1.,2.,4.,6.})
+    for(double z:{-3.,-2.05,0.,1.,2.,3.}) {
+      const Eigen::Vector4d q(i*.25,y,z,1.);
+      size_t got,expected;
+      double actual,distance;
+      REQUIRE(tree.nearest_neighbor_search(q,&expected,&distance)==1);
+      const auto found=packed.nearest(q,&got,&actual);
+      REQUIRE(bool(found)==(distance<=1.));
+      if(found) {
+        REQUIRE(got==expected && actual==distance);
+        ++inside;
+        if(distance==1.)++boundary;
+      } else ++outside;
+    }
+  REQUIRE(inside && outside && boundary);
+  const small_gicp::KdTree<small_gicp::PointCloud> other(cloud,builder);
+  bool rejected=false;
+  try {GicpTargetSearch mismatched(other,1.,&layout);}
+  catch(const std::invalid_argument&) {rejected=true;}
+  REQUIRE(rejected);
+}
 
 void refinement_context_equivalence_and_invalidation() {
   using namespace sa_localization;
@@ -74,6 +111,7 @@ void preparedGlobalSeeds() {
 int main() {
   using Matcher=kiss_matcher::ROBINMatching;
   try {
+    packedSearchMatchesReference();
     refinement_context_equivalence_and_invalidation();
     preparedGlobalSeeds();
     std::vector<Eigen::Vector3f> a,b;

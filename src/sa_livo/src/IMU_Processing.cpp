@@ -84,6 +84,7 @@ void ImuProcess::Reset()
   imu_time_init = false;
   { std::lock_guard<std::mutex> lock(init_imu_mutex_); init_imu_samples_.clear(); }
   stationary_imus_.clear();
+  init_window_={};
   b_first_frame = true;
 }
 
@@ -215,6 +216,7 @@ bool ImuProcess::IMU_init(const MeasureGroup &meas, StatesGroup &state_inout, in
     if (!mean_gyr.allFinite() || !validAccelerationNorm(norm) || !std::isfinite(variance)) return false;
     if (std::sqrt(variance/stationary_imus_.size())>stationary_acc_std_ ||
         std::abs(norm-G_m_s2)>0.5) return true;
+    init_window_={stationary_imus_.front()->header.stamp.toNSec(),stationary_imus_.back()->header.stamp.toNSec()};
     IMU_mean_acc_norm=norm;
     state_inout.gravity=-mean_acc.normalized()*G_m_s2;
     state_inout.rot_end=Eye3d; state_inout.vel_end.setZero(); state_inout.bias_g=mean_gyr;
@@ -225,6 +227,8 @@ bool ImuProcess::IMU_init(const MeasureGroup &meas, StatesGroup &state_inout, in
   }
   if (use_baseline_init_)
   {
+    if(b_first_frame) init_window_.first=meas.imu.front()->header.stamp.toNSec();
+    init_window_.second=meas.imu.back()->header.stamp.toNSec();
     // Original FAST-LIVO2 initialization: first frame seeds the running mean,
     // then every IMU in the current measure group is folded in with 1/N.
     if (b_first_frame)
@@ -275,6 +279,7 @@ bool ImuProcess::IMU_init(const MeasureGroup &meas, StatesGroup &state_inout, in
   ROS_INFO("IMU Initializing: %.1f %%", double(N) / MAX_INI_COUNT * 100);
   if (count == 0) return true;
 
+  init_window_={prefix.front()->header.stamp.toNSec(),prefix[count-1]->header.stamp.toNSec()};
   mean_acc /= static_cast<double>(count);
   mean_gyr /= static_cast<double>(count);
   if (!mean_gyr.allFinite() || !validAccelerationNorm(mean_acc.norm())) return false;
@@ -740,6 +745,7 @@ ImuProcess::Result ImuProcess::Process2(LidarMeasureGroup &event, StatesGroup &s
   const double saved_norm = IMU_mean_acc_norm;
   const auto saved_stationary = initializing ? stationary_imus_ : decltype(stationary_imus_){};
   const bool saved_first = b_first_frame, saved_time_init = imu_time_init;
+  const auto saved_window=init_window_;
   const int saved_count = init_iter_num;
   const double saved_end = last_prop_end_time, saved_scan = time_last_scan;
   const double saved_update = event.last_lio_update_time;
@@ -779,7 +785,7 @@ ImuProcess::Result ImuProcess::Process2(LidarMeasureGroup &event, StatesGroup &s
     pcl_wait_proc.swap(saved_cloud);
     angvel_last = saved_gyro; acc_s_last = saved_acc;
     mean_acc = saved_mean_acc; mean_gyr = saved_mean_gyro; IMU_mean_acc_norm = saved_norm;
-    if (initializing) stationary_imus_ = saved_stationary;
+    if (initializing) { stationary_imus_ = saved_stationary; init_window_=saved_window; }
     b_first_frame = saved_first; imu_time_init = saved_time_init; init_iter_num = saved_count;
     last_prop_end_time = saved_end; time_last_scan = saved_scan;
     event.last_lio_update_time = saved_update;

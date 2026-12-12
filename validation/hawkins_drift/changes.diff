@@ -1,0 +1,1168 @@
+--- a/src/sa_livo/include/localization.h
++++ b/src/sa_livo/include/localization.h
+@@ -444,7 +444,17 @@
+     double stamp=0.;
+     Eigen::Vector3d imu_position=Eigen::Vector3d::Zero();
+     Eigen::Vector3d delta_v=Eigen::Vector3d::Zero(),delta_p=Eigen::Vector3d::Zero();
+-  };
++    Eigen::Vector3d lever_delta_v=Eigen::Vector3d::Zero();
++    double rotation_variance=0.;
++  };
++  // At a moving cold start the angular deskew is known one scan before
++  // the translation. Retain the timed near field only until the first fit.
++  struct TimedSweep {
++    Cloud points;
++    std::vector<float> offsets;
++    Cloud deskewed(const Eigen::Vector3d& velocity,double resolution,double radius) const;
++  };
++  std::optional<TimedSweep> first_sweep_;
+   std::deque<GravityInterval> gravity_window_;
+   void fitQueryGravity();
+   bool integrateScan(Packet&, Eigen::Isometry3d& prediction, GravityInterval* interval=nullptr);
+--- a/src/sa_livo/include/offline_mapping.h
++++ b/src/sa_livo/include/offline_mapping.h
+@@ -184,6 +184,7 @@
+   double max_span_s=0.;
+   bool converged=false;
+   size_t stationary=0;
++  double stationary_tilt_sigma=0.; // Transverse acceleration (m/s²), zero when gated out.
+   Vec3 initial=Vec3::Zero(),cost=Vec3::Zero();
+   std::vector<Weak> weak;
+   std::set<Time> trusted;
+--- a/src/sa_livo/src/gicp_target_search.h
++++ b/src/sa_livo/src/gicp_target_search.h
+@@ -5,33 +5,73 @@
+ #include <small_gicp/points/point_cloud.hpp>
+ #include <cmath>
+ #include <limits>
++#include <stdexcept>
+ 
+ namespace sa_localization::detail {
+ 
++// Read-only acceleration for the fixed target. Retain the original tree's
++// split and leaf order, including tie breaking, and bound empty branches
++// by the points actually in the subtree rather than just one split plane.
++struct TargetLayout {
++  using Tree=small_gicp::UnsafeKdTree<small_gicp::PointCloud>;
++  using Vec=Eigen::Vector4d;
++  struct Bounds {Vec lo,hi;};
++  explicit TargetLayout(const Tree& tree):owner(&tree),boxes(tree.nodes.size()),ordered(tree.indices.size()) {
++    if(!boxes.empty())build(tree,tree.root);
++  }
++private:
++  friend class GicpTargetSearch;
++  const Tree* owner;
++  std::vector<Bounds> boxes;
++  std::vector<Vec> ordered;
++  const Bounds& build(const Tree& tree,size_t index) {
++    const auto& node=tree.nodes[index];
++    auto& box=boxes[index];
++    if(node.left==small_gicp::INVALID_NODE) {
++      box.lo.setConstant(std::numeric_limits<double>::infinity());box.hi=-box.lo;
++      for(auto i=node.node_type.lr.first;i<node.node_type.lr.last;++i) {
++        ordered[i]=small_gicp::traits::point(tree.points,tree.indices[i]);
++        box.lo=box.lo.cwiseMin(ordered[i]);
++        box.hi=box.hi.cwiseMax(ordered[i]);
++      }
++    } else {
++      const auto& a=build(tree,node.left);
++      const auto& b=build(tree,node.right);
++      box.lo=a.lo.cwiseMin(b.lo);box.hi=a.hi.cwiseMax(b.hi);
++    }
++    return box;
++  }
++};
++
+ class GicpTargetSearch {
+ public:
+-  GicpTargetSearch(const small_gicp::KdTree<small_gicp::PointCloud>& tree, double max_distance_sq)
++  GicpTargetSearch(const small_gicp::KdTree<small_gicp::PointCloud>& tree, double max_distance_sq, const TargetLayout* layout=nullptr)
+       // The search uses a strict distance comparison, while GICP accepts
+       // correspondences at the distance limit.
+-      : tree_(tree.kdtree), distance_limit_(std::nextafter(max_distance_sq, std::numeric_limits<double>::infinity())) {}
++      : layout_(layout),tree_(tree.kdtree), distance_limit_(std::nextafter(max_distance_sq, std::numeric_limits<double>::infinity())) {
++    if(layout_ && layout_->owner!=&tree_)throw std::invalid_argument("GICP layout belongs to another tree");
++  }
+ 
+   size_t nearest(const Eigen::Vector4d& query, size_t* index, double* distance_sq) const {
+     if (tree_.nodes.empty() || !query.allFinite()) return 0;
+     constexpr size_t missing = std::numeric_limits<size_t>::max();
+     *index = missing;
+     *distance_sq = distance_limit_;
+-    search(tree_.root, query, *index, *distance_sq);
++    if(layout_)search<true>(tree_.root,query,*index,*distance_sq);
++    else search<false>(tree_.root,query,*index,*distance_sq);
+     return *index != missing;
+   }
+ 
+ private:
++  template<bool Packed>
+   void search(small_gicp::NodeIndexType node_index, const Eigen::Vector4d& query,
+               size_t& index, double& distance_sq) const {
+     const auto& node = tree_.nodes[node_index];
+     if (node.left == small_gicp::INVALID_NODE) {
+       for (auto i = node.node_type.lr.first; i < node.node_type.lr.last; ++i) {
+         const size_t candidate = tree_.indices[i];
+-        const double candidate_distance = (small_gicp::traits::point(tree_.points, candidate) - query).squaredNorm();
++        const Eigen::Vector4d& pt=Packed?layout_->ordered[i]:small_gicp::traits::point(tree_.points,candidate);
++        const double candidate_distance=(pt-query).squaredNorm();
+         if (candidate_distance < distance_sq) {
+           index = candidate;
+           distance_sq = candidate_distance;
+@@ -43,11 +83,17 @@
+     const bool left_first = offset < 0.;
+     // Preserve small_gicp's traversal and tie order. A split plane bounds the
+     // minimum possible distance to every point in the far branch.
+-    search(left_first ? node.left : node.right, query, index, distance_sq);
+-    if (offset * offset < distance_sq)
+-      search(left_first ? node.right : node.left, query, index, distance_sq);
++    search<Packed>(left_first ? node.left : node.right, query, index, distance_sq);
++    if(offset*offset>=distance_sq)return;
++    const auto far=left_first?node.right:node.left;
++    if constexpr(Packed) {
++      const auto& box=layout_->boxes[far];
++      if((box.lo-query).cwiseMax(query-box.hi).cwiseMax(0.).squaredNorm()>=distance_sq)return;
++    }
++    search<Packed>(far,query,index,distance_sq);
+   }
+ 
++  const TargetLayout* layout_;
+   const small_gicp::UnsafeKdTree<small_gicp::PointCloud>& tree_;
+   double distance_limit_;
+ };
+--- a/src/sa_livo/src/gravity_search.cpp
++++ b/src/sa_livo/src/gravity_search.cpp
+@@ -46,7 +46,7 @@
+   cv::Mat1i wall_index;
+   cv::Mat1f horizontal;
+   std::vector<cv::Point> horizontal_cells;
+-  Projection(const LevelCloud& pts,double resolution,XY start,int w,int h,bool query,bool directional)
++  Projection(const LevelCloud& pts,double resolution,XY start,int w,int h,bool query,bool directional,int threads)
+       :step(resolution),origin(start),width(w),height(h),low(h,w,std::numeric_limits<float>::infinity()) {
+     if(directional) {
+       wall_index=cv::Mat1i(h,w,-1);
+@@ -61,14 +61,11 @@
+     }
+     pcl::KdTreeFLANN<pcl::PointXYZ> tree;
+     tree.setInputCloud(cloud);
+-    std::vector<int> indices;
+-    std::vector<float> distances;
+     cv::Mat1b used(h,w,uchar(0));
+     Eigen::Matrix2d moment=Eigen::Matrix2d::Zero();
+     XY mean=XY::Zero();
+-    for (size_t i=0;i<pts.size();++i) {
+-      const auto cell=pixel(pts[i].head<2>());
+-      if ((!directional && used(cell)) || tree.nearestKSearch((*cloud)[i],12,indices,distances)!=12) continue;
++    auto estimate=[&](size_t i,std::vector<int>& indices,std::vector<float>& distances)->Vec {
++      if(tree.nearestKSearch((*cloud)[i],12,indices,distances)!=12)return Vec::Zero();
+       Vec center=Vec::Zero();
+       for (int j:indices) center+=pts[j];
+       center/=indices.size();
+@@ -79,8 +76,30 @@
+       }
+       Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(cov);
+       if (eig.info()!=Eigen::Success || eig.eigenvalues()[1]<.01 ||
+-          eig.eigenvalues()[0]>.25*eig.eigenvalues()[1]) continue;
+-      Vec normal=eig.eigenvectors().col(0);
++          eig.eigenvalues()[0]>.25*eig.eigenvalues()[1]) return Vec::Zero();
++      return eig.eigenvectors().col(0);
++    };
++    // Every directional map point is used to test both horizontal and
++    // vertical support. Fit the independent neighbourhoods in parallel,
++    // then reduce in input order to preserve the first wall in each cell.
++    std::vector<Vec> normals;
++    if(directional && !query && threads>1) {
++      normals.resize(pts.size());
++#pragma omp parallel num_threads(threads)
++      {
++        std::vector<int> indices;
++        std::vector<float> distances;
++#pragma omp for schedule(static)
++        for(size_t i=0;i<pts.size();++i)normals[i]=estimate(i,indices,distances);
++      }
++    }
++    std::vector<int> indices;
++    std::vector<float> distances;
++    for(size_t i=0;i<pts.size();++i) {
++      const auto cell=pixel(pts[i].head<2>());
++      if(!directional && used(cell))continue;
++      const Vec normal=normals.empty()?estimate(i,indices,distances):normals[i];
++      if(normal.isZero(0.))continue;
+       if(directional && std::abs(normal.z())>.93) {
+         if(!std::isfinite(horizontal(cell))) horizontal_cells.push_back(cell);
+         horizontal(cell)=std::min(horizontal(cell),float(pts[i].z()));
+@@ -484,8 +503,8 @@
+     return failure("gravity projection exceeds capacity");
+   const int side=2*int(padding)+1;
+   const bool directional=config_.multi_hypothesis_en && config_.direction_check_en;
+-  Projection q(source,step,XY::Constant(-padding*step),side,side,true,directional);
+-  Projection m(target,step,lo-XY::Constant(padding*step),int(std::ceil(size.x())),int(std::ceil(size.y())),false,directional);
++  Projection q(source,step,XY::Constant(-padding*step),side,side,true,directional,config_.threads);
++  Projection m(target,step,lo-XY::Constant(padding*step),int(std::ceil(size.x())),int(std::ceil(size.y())),false,directional,config_.threads);
+   if (expired()) return timeout();
+   if (q.walls.size()<8 || m.walls.size()<8) {
+     // There are no usable proposals. The spatial search still has its full domain.
+--- a/src/sa_livo/src/hypothesis_manager.cpp
++++ b/src/sa_livo/src/hypothesis_manager.cpp
+@@ -63,7 +63,9 @@
+   // measured scan velocity, without adding specific force as global acceleration.
+   const Vec lever=R_imu_lidar_.transpose()*packet.imu_to_lidar;
+   auto omega=[&](const ImuSample& s)->Vec{return R_imu_lidar_.transpose()*(s.gyro-packet.gyro_bias);};
+-  Vec velocity=local_velocity_-local_pose_.linear()*omega(imu.front()).cross(lever);
++  const bool track_lever=interval && config_.motion_query && config_.direction_check_en;
++  Vec velocity=local_velocity_;
++  if(!track_lever) velocity-=local_pose_.linear()*omega(imu.front()).cross(lever);
+   Pose p=local_pose_;
+   std::vector<std::pair<double,Pose>> knots{{begin,p}};
+   motion_.bias_variance=std::pow(config_.reset_gyro_bias_std,2);
+@@ -72,6 +74,16 @@
+     const double lo=std::max(begin,a.stamp),hi=std::min(packet.stamp,b.stamp);
+     const double dt=hi-lo;
+     if(dt<=0)continue;
++    // Raw IMU packets bracket the scan. Use the rate at the actual
++    // boundary for both position integration and end velocity.
++    auto arm_rate=[&](double t)->Vec {
++      const double f=(t-a.stamp)/(b.stamp-a.stamp);
++      return p.linear()*((1.-f)*omega(a)+f*omega(b)).cross(lever);
++    };
++    if(track_lever && knots.size()==1) {
++      interval->lever_delta_v=-arm_rate(lo);
++      velocity+=interval->lever_delta_v;
++    }
+     const double u=(.5*(lo+hi)-a.stamp)/(b.stamp-a.stamp);
+     const Vec w=(1-u)*omega(a)+u*omega(b);
+     const Vec axis=w.norm()>1e-10 ? w.normalized() : Vec::UnitX();
+@@ -89,10 +101,12 @@
+     velocity+=dt*acc;
+     p.linear()=p.linear()*Eigen::AngleAxisd(dt*w.norm(),axis).toRotationMatrix();
+     p.translation()+=p.linear()*lever;
++    if(track_lever && (hi==packet.stamp || i+1==imu.size()))interval->lever_delta_v+=arm_rate(hi);
+     knots.emplace_back(hi,p);
+     motion_.rotation_variance+=dt*std::pow(config_.gyro_std_max,2)+dt*dt*motion_.bias_variance;
+   }
+   if(!validTransform(p) || knots.back().first<packet.stamp-eps)return false;
++  if(interval) interval->rotation_variance=motion_.rotation_variance;
+   const Pose end_inverse=p.inverse();
+   auto atTime=[&](double t)->std::optional<Pose> {
+     auto right=std::lower_bound(knots.begin(),knots.end(),t,[](const auto& node,double time){return node.first<time;});
+--- a/src/sa_livo/src/kiss_relocalizer.cpp
++++ b/src/sa_livo/src/kiss_relocalizer.cpp
+@@ -13,6 +13,8 @@
+ #include <tbb/global_control.h>
+ #include <Eigen/Eigenvalues>
+ #include <algorithm>
++#include <condition_variable>
++#include <thread>
+ #include <numeric>
+ #include <map>
+ #include <sstream>
+@@ -96,11 +98,13 @@
+   small_gicp::PointCloud::Ptr points;
+   std::shared_ptr<small_gicp::KdTree<small_gicp::PointCloud>> tree;
+   pcl::KdTreeFLANN<pcl::PointXYZ> validation;
+-  RefinementTarget(const Config& cfg,Cloud::ConstPtr map)
++  std::unique_ptr<TargetLayout> layout;
++  RefinementTarget(const Config& cfg,Cloud::ConstPtr map,bool fixed=false)
+       :resolution(cfg.fine_resolution),threads(cfg.threads),cloud(std::move(map)) {
+     if(cloud->empty()) return;
+     auto data=small_gicp::preprocess_points(sa_localization::points(*cloud),resolution,10,threads);
+     points=data.first;tree=data.second;validation.setInputCloud(cloud);
++    if(fixed)layout=std::make_unique<TargetLayout>(tree->kdtree);
+   }
+ };
+ }
+@@ -132,42 +136,66 @@
+   registration.reduction.num_threads = config_.threads;
+   registration.optimizer.max_iterations = 40;
+   registration.rejector.max_dist_sq = max_distance * max_distance;
+-  const detail::GicpTargetSearch search(*context.target->tree, registration.rejector.max_dist_sq);
++  const detail::GicpTargetSearch search(*context.target->tree, registration.rejector.max_dist_sq,context.target->layout.get());
+   const auto fit = registration.align(*context.target->points, *context.source_points, search, guess);
+   out.T_map_lidar = fit.T_target_source;
+   if (!fit.converged || !validTransform(out.T_map_lidar)) { out.reason = "GICP did not converge"; return out; }
+   const auto& tree=context.target->validation;
+   double squared_error = 0, scale2 = 0;
+   Eigen::Matrix<double,6,6> plane_information = Eigen::Matrix<double,6,6>::Zero();
+-  std::vector<int> indices(12);
+-  std::vector<float> distances(12);
+-  for (const auto& point : source) {
+-    const Eigen::Vector3d p_source = point.getVector3fMap().cast<double>();
+-    const Eigen::Vector3d rotated = out.T_map_lidar.linear() * p_source;
+-    const Eigen::Vector3d p = rotated + out.T_map_lidar.translation();
+-    pcl::PointXYZ query(p.x(), p.y(), p.z());
+-    const int n = tree.nearestKSearch(query, 12, indices, distances);
+-    if (n == 0 || distances[0] > config_.correspondence_distance * config_.correspondence_distance) continue;
++  struct Sample {
++    double distance=-1.;
++    Eigen::Vector3d rotated;
++    Eigen::Vector3d normal=Eigen::Vector3d::Zero();
++  };
++  auto inspect=[&](size_t i,std::vector<int>& indices,std::vector<float>& distances) {
++    Sample sample;
++    sample.rotated=out.T_map_lidar.linear()*source[i].getVector3fMap().cast<double>();
++    const Eigen::Vector3d p=sample.rotated+out.T_map_lidar.translation();
++    const int n=tree.nearestKSearch(pcl::PointXYZ(p.x(),p.y(),p.z()),12,indices,distances);
++    if(n==0 || distances[0]>config_.correspondence_distance*config_.correspondence_distance)return sample;
++    sample.distance=distances[0];
++    if(!check_observability || n<6)return sample;
++    Eigen::Vector3d mean=Eigen::Vector3d::Zero();
++    for(int j=0;j<n;++j)mean+=target[indices[j]].getVector3fMap().cast<double>();
++    mean/=n;
++    Eigen::Matrix3d covariance=Eigen::Matrix3d::Zero();
++    for(int j=0;j<n;++j) {
++      const Eigen::Vector3d d=target[indices[j]].getVector3fMap().cast<double>()-mean;
++      covariance+=d*d.transpose();
++    }
++    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(covariance);
++    if(eig.info()!=Eigen::Success || eig.eigenvalues().sum()<1e-9 ||
++       eig.eigenvalues()[0]>.1*eig.eigenvalues().sum())return sample;
++    sample.normal=eig.eigenvectors().col(0);
++    return sample;
++  };
++  auto accumulate=[&](size_t i,const Sample& sample) {
++    if(sample.distance<0.)return;
+     ++out.inliers;
+-    squared_error += distances[0];
+-    scale2 += p_source.squaredNorm();
+-    if (check_observability && n >= 6) {
+-      Eigen::Vector3d mean = Eigen::Vector3d::Zero();
+-      for (int j=0;j<n;++j) mean += target[indices[j]].getVector3fMap().cast<double>();
+-      mean /= n;
+-      Eigen::Matrix3d covariance = Eigen::Matrix3d::Zero();
+-      for (int j=0;j<n;++j) {
+-        const Eigen::Vector3d d = target[indices[j]].getVector3fMap().cast<double>() - mean;
+-        covariance += d * d.transpose();
+-      }
+-      Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eig(covariance);
+-      if (eig.info() != Eigen::Success || eig.eigenvalues().sum() < 1e-9 ||
+-          eig.eigenvalues()[0] > 0.1 * eig.eigenvalues().sum()) continue;
+-      const Eigen::Vector3d normal = eig.eigenvectors().col(0);
+-      Eigen::Matrix<double,6,1> jacobian;
+-      jacobian << rotated.cross(normal), normal;
+-      plane_information += jacobian * jacobian.transpose();
+-    }
++    squared_error+=sample.distance;
++    scale2+=source[i].getVector3fMap().cast<double>().squaredNorm();
++    if(sample.normal.isZero(0.))return;
++    Eigen::Matrix<double,6,1> jacobian;
++    jacobian<<sample.rotated.cross(sample.normal),sample.normal;
++    plane_information+=jacobian*jacobian.transpose();
++  };
++  if(context.target->layout && config_.threads>1) {
++    // The fixed target is immutable. Parallelise independent 12-neighbour
++    // plane fits but sum in input order for the original gates and covariance.
++    std::vector<Sample> samples(source.size());
++#pragma omp parallel num_threads(config_.threads)
++    {
++      std::vector<int> indices(12);
++      std::vector<float> distances(12);
++#pragma omp for schedule(static)
++      for(size_t i=0;i<source.size();++i)samples[i]=inspect(i,indices,distances);
++    }
++    for(size_t i=0;i<samples.size();++i)accumulate(i,samples[i]);
++  } else {
++    std::vector<int> indices(12);
++    std::vector<float> distances(12);
++    for(size_t i=0;i<source.size();++i)accumulate(i,inspect(i,indices,distances));
+   }
+   out.overlap = double(out.inliers) / source.size();
+   out.rmse = out.inliers ? std::sqrt(squared_error / out.inliers) : std::numeric_limits<double>::infinity();
+@@ -218,10 +246,10 @@
+     std::lock_guard<std::mutex> lock(map.refinement_mutex_);
+     auto& slot=map.refinement_target_;
+     if(!slot || slot->resolution!=config_.fine_resolution || slot->threads!=config_.threads) {
+-      slot=std::make_shared<detail::RefinementTarget>(config_,map.cloud_);built=true;
++      slot=std::make_shared<detail::RefinementTarget>(config_,map.cloud_,true);built=true;
+     }
+     target=slot;
+-  } else {target=std::make_shared<detail::RefinementTarget>(config_,map.cloud_);built=true;}
++  } else {target=std::make_shared<detail::RefinementTarget>(config_,map.cloud_,true);built=true;}
+   const auto source_start=Clock::now();
+   auto prepared=std::make_shared<PreparedRefinement>(config_,input,std::move(target));
+   if(stats) {
+@@ -447,65 +475,54 @@
+   const bool round_robin=plan.round_robin;
+   for(size_t j=0;j<searches.size();++j)
+     for(size_t l=0;l<(round_robin?1:levels);++l) queue.emplace_back(j,l);
+-  std::string incomplete=plan.capacity_truncated?"candidate capacity truncated":"";
+-  while(!queue.empty()) {
+-    const auto [job,level]=queue.front(); queue.pop_front();
+-    if(expired()) return timed_out();
+-    auto& search=searches[job];
+-    const auto tile=search.target;
+-    const int depth=search.depth;
+-    auto evaluate=[&]() -> std::string {
+-    if(plan.prune_impossible && provenInsufficientTarget(tile->size(),config_.min_query_points)) {
+-      if(trace) trace->work[job].feature_work[level]="proof:raw_count="+std::to_string(tile->size())+
+-              "<minimum="+std::to_string(config_.min_query_points)+";reachable_seeds=0";
+-      return "insufficient points";
+-    }
+-    stage(job,level,"target_features");
++  // A single producer can prepare the next scheduled feature pairs while
++  // the search thread solves and validates earlier ones. It cannot append
++  // work, inspect a growing searches vector, or write the search trace.
++  // Synthetic clocks can inspect that trace, so keep those runs serial.
++  const bool pipeline=config_.multi_hypothesis_en && config_.direction_check_en &&
++                      config_.threads>1 && !plan.seconds;
++  struct PreparedPairs {
++    std::shared_ptr<const detail::FeatureSet> target;
++    std::vector<Pairs> sets;
++    std::string digest;
++    uint64_t physical=0;
++    size_t rejected=0;
++    bool hit=false;
++  };
++  auto preparePairs=[&](size_t job,size_t level,Cloud::ConstPtr tile,int depth,int cached,
++                        uint64_t hash,bool fallback) {
++    PreparedPairs out;
++    if(expired() || (plan.prune_impossible && provenInsufficientTarget(tile->size(),config_.min_query_points)))return out;
+     const double resolution=source_pyramid[level].first;
+     const auto& source_features=source_pyramid[level].second;
+-    detail::FeatureSet uncached;
+-    std::shared_ptr<const detail::FeatureSet> shared;
+-    const detail::FeatureSet* target_features;
+-    if(search.local_fallback) {
+-      uncached=detail::localTargetFeatures(map.feature_index_->local_targets.front(),resolution,
+-                                           config_.min_query_points,config_.descriptor_cache);
+-      target_features=&uncached;
+-    } else if(searches[job].cached_index>=0 && map.feature_index_ && map.feature_index_->resolution==config_.kiss_resolution)
+-      target_features=&map.feature_index_->tiles[searches[job].cached_index][level];
+-    else if(residual_cache && depth>0) {
+-      uint64_t physical=0;bool hit=false;
+-      shared=residual_cache->get(tile,search.digest,level,resolution,config_,expired,physical,hit);
+-      if(!shared) return "timeout";
+-      target_features=shared.get();
+-      if(trace) {
+-        if(hit) ++trace->target_hits; else ++trace->target_builds;
+-        trace->work[job].feature_work[level]=(hit?"reuse:":"build:")+std::to_string(physical);
+-      }
++    if(fallback) {
++      out.target=std::make_shared<detail::FeatureSet>(detail::localTargetFeatures(
++          map.feature_index_->local_targets.front(),resolution,config_.min_query_points,config_.descriptor_cache));
++    } else if(cached>=0 && map.feature_index_ && map.feature_index_->resolution==config_.kiss_resolution) {
++      out.target={map.feature_index_,&map.feature_index_->tiles[cached][level]};
++    } else if(residual_cache && depth>0) {
++      out.target=residual_cache->get(tile,hash,level,resolution,config_,expired,out.physical,out.hit);
+     } else {
+-      if(trace && depth>0) {
+-        ++trace->target_builds;
+-        trace->work[job].feature_work[level]="independent:"+std::to_string(trace->target_builds);
+-      }
+-      uncached=detail::extractFeatures(*tile,resolution,config_.min_query_points,config_.descriptor_cache);target_features=&uncached;
+-    }
+-    if(source_features.input_points<size_t(config_.min_query_points) || target_features->input_points<size_t(config_.min_query_points)) return "insufficient points";
++      out.target=std::make_shared<detail::FeatureSet>(
++          detail::extractFeatures(*tile,resolution,config_.min_query_points,config_.descriptor_cache));
++      cached=-1;
++    }
++    const auto* target_features=out.target.get();
++    if(!target_features || source_features.input_points<size_t(config_.min_query_points) ||
++       target_features->input_points<size_t(config_.min_query_points) || expired())return out;
+     kiss_matcher::KISSMatcherConfig matcher_config{float(resolution)};
+-    // Both the query and map tile have already been voxelized at this scale.
+     matcher_config.use_voxel_sampling_=false;
+     kiss_matcher::ROBINMatching matching(matcher_config.robin_noise_bound_,matcher_config.num_max_corr_,matcher_config.tuple_scale_);
+-    if(expired()) return "timeout";
+-    stage(job,level,"correspondences");
++    if(!pipeline)stage(job,level,"correspondences");
+     const kiss_matcher::ROBINMatching::DescriptorIndex* target_index=nullptr;
+-    if (config_.descriptor_cache && !target_features->descriptors.empty()) {
+-      if (!config_.multi_hypothesis_en && !config_.prewarm_descriptor_cache &&
+-          searches[job].cached_index>=0 && target_features!=&uncached) {
+-        // Every cold query starts with a fresh map-tree cache while retaining the same map features.
+-        auto& slot=cold_map_indexes[{searches[job].cached_index,level}];
++    if(config_.descriptor_cache && !target_features->descriptors.empty()) {
++      if(!config_.multi_hypothesis_en && !config_.prewarm_descriptor_cache && cached>=0 && !fallback) {
++        auto& slot=cold_map_indexes[{cached,level}];
+         if(!slot) slot=std::make_unique<kiss_matcher::ROBINMatching::DescriptorIndex>(target_features->descriptors);
+         target_index=slot.get();
+       } else target_index=target_features->index();
+     }
+-    if(expired()) return "timeout";
++    if(expired())return out;
+     const auto& matched=matching.establishWithIndexes(source_features.keypoints,target_features->keypoints,
+         source_features.descriptors,target_features->descriptors,matcher_config.robin_mode_,matcher_config.tuple_scale_,matcher_config.use_ratio_test_,config_.descriptor_cache ? source_features.index() : nullptr,target_index);
+     if(trace && trace->record_correspondences) {
+@@ -521,13 +538,105 @@
+         }
+       };
+       digest(matching.getCrossCheckedCorrespondences());digest(matched);
+-      trace->correspondences.push_back(std::to_string(job)+":"+std::to_string(level)+":"+std::to_string(sum));
+-    }
+-    size_t rejected=0;
+-    const auto hypotheses=config_.direction_check_en ?
++      out.digest=std::to_string(job)+":"+std::to_string(level)+":"+std::to_string(sum);
++    }
++    out.sets=config_.direction_check_en ?
+         compatibleSets(matched,matching.getCrossCheckedCorrespondences(),source_features.keypoints,
+-                       target_features->keypoints,std::min(2.*resolution,config_.correspondence_distance),rejected) :
++                       target_features->keypoints,std::min(2.*resolution,config_.correspondence_distance),out.rejected) :
+         std::vector<Pairs>{matched};
++    return out;
++  };
++  // Only queue.push_back is allowed below. Snapshot the immutable inputs of
++  // each existing FIFO entry and consume the results in exactly that order.
++  // Destruction stops queued work and joins the only producer on every exit.
++  struct Producer {
++    using Task=std::packaged_task<PreparedPairs()>;
++    std::mutex mutex;
++    std::condition_variable ready;
++    std::deque<Task> tasks;
++    bool stop=false;
++    std::thread worker;
++    explicit Producer(bool enabled) {
++      if(enabled)worker=std::thread([this] {
++        std::unique_lock<std::mutex> lock(mutex);
++        for(;;) {
++          ready.wait(lock,[this] {return stop || !tasks.empty();});
++          if(stop)return;
++          auto task=std::move(tasks.front());
++          tasks.pop_front();
++          lock.unlock();
++          task();
++          lock.lock();
++        }
++      });
++    }
++    std::future<PreparedPairs> submit(Task task) {
++      auto result=task.get_future();
++      {
++        std::lock_guard<std::mutex> lock(mutex);
++        tasks.push_back(std::move(task));
++      }
++      ready.notify_one();
++      return result;
++    }
++    ~Producer() {
++      if(!worker.joinable())return;
++      {
++        std::lock_guard<std::mutex> lock(mutex);
++        stop=true;
++      }
++      ready.notify_one();
++      worker.join();
++    }
++  } producer(pipeline);
++  std::deque<std::future<PreparedPairs>> pending;
++  auto prefetch=[&]() {
++    constexpr size_t capacity=8;
++    while(pipeline && pending.size()<capacity && pending.size()<queue.size()) {
++      const auto key=queue[pending.size()];
++      const auto& s=searches[key.first];
++      pending.push_back(producer.submit(Producer::Task(std::bind(preparePairs,key.first,key.second,
++          s.target,s.depth,s.cached_index,s.digest,s.local_fallback))));
++    }
++  };
++  std::string incomplete=plan.capacity_truncated?"candidate capacity truncated":"";
++  while(!queue.empty()) {
++    if(expired()) return timed_out();
++    prefetch();
++    const auto [job,level]=queue.front(); queue.pop_front();
++    auto& search=searches[job];
++    const auto tile=search.target;
++    const int depth=search.depth;
++    auto evaluate=[&]() -> std::string {
++    stage(job,level,"target_features");
++    PreparedPairs prepared;
++    if(!pending.empty()) {
++      prepared=pending.front().get();
++      pending.pop_front();
++    } else {
++      prepared=preparePairs(job,level,tile,depth,search.cached_index,search.digest,search.local_fallback);
++    }
++    if(plan.prune_impossible && provenInsufficientTarget(tile->size(),config_.min_query_points)) {
++      if(trace) trace->work[job].feature_work[level]="proof:raw_count="+std::to_string(tile->size())+
++              "<minimum="+std::to_string(config_.min_query_points)+";reachable_seeds=0";
++      return "insufficient points";
++    }
++    if(!prepared.target || expired())return "timeout";
++    if(trace && depth>0 && !search.local_fallback) {
++      if(prepared.hit)++trace->target_hits;else ++trace->target_builds;
++      trace->work[job].feature_work[level]=residual_cache ?
++          (prepared.hit?"reuse:":"build:")+std::to_string(prepared.physical) :
++          "independent:"+std::to_string(trace->target_builds);
++    }
++    if(prepared.sets.empty())return "insufficient points";
++    if(pipeline)stage(job,level,"correspondences");
++    if(trace && !prepared.digest.empty())trace->correspondences.push_back(std::move(prepared.digest));
++    const auto& source_features=source_pyramid[level].second;
++    const auto* target_features=prepared.target.get();
++    const auto& hypotheses=prepared.sets;
++    const auto rejected=prepared.rejected;
++    kiss_matcher::KISSMatcherConfig matcher_config{float(source_pyramid[level].first)};
++    matcher_config.use_voxel_sampling_=false;
+     if(trace && config_.direction_check_en) {
+       stage(job,level,"planned_sets:"+std::to_string(hypotheses.size()));
+       if(rejected)stage(job,level,"fewer_than_six:"+std::to_string(rejected));
+--- a/src/sa_livo/src/localization_manager.cpp
++++ b/src/sa_livo/src/localization_manager.cpp
+@@ -310,6 +310,7 @@
+   alternatives_.clear();pending_.reset();confirmed_.reset();recovery_delivered_=false;
+   last_scan_id_=candidate_version_=0;trace_.reset();
+   gravity_window_.clear();
++  first_sweep_.reset();
+   motion_=LocalMotion();previous_interval_=0.;previous_velocity_.setZero();
+   anchor_.reset(); collected_.reset(); anchor_stamp_=-1; collected_frames_=verified_frames_=0; imu_window_.clear();
+   previous_scan_.reset();
+@@ -480,7 +481,12 @@
+   // quantization floor so a short, nearly exact fit cannot imply reliable tilt.
+   double scatter=0.;
+   for(size_t i=0;i<n;++i)scatter+=(y[i]-gravity*q[i]).squaredNorm();
+-  const double floor=config_.fine_resolution*config_.fine_resolution/(12.*std::max(1,config_.min_inliers));
++  // All echoes in a scan share the same pose error. In the motion
++  // observer a single short, overconfident tilt fit would inject a
++  // constant horizontal acceleration for the rest of the search.
++  const double voxel=config_.fine_resolution*config_.fine_resolution/12.;
++  const double floor=config_.direction_check_en ? 3.*(config_.map_sigma*config_.map_sigma+voxel)
++                                                : voxel/std::max(1,config_.min_inliers);
+   const double variance=std::pow(config_.reset_acc_bias_std,2)+
+       std::max(scatter/(n-3),floor)/qq+gravity.squaredNorm()*motion_.rotation_variance;
+   if(!std::isfinite(variance))return;
+@@ -490,6 +496,14 @@
+     mean_acc_=-R_imu_lidar_*local_pose_.linear().transpose()*gravity.normalized()*9.81;
+ }
+ 
++Cloud RelocalizationManager::TimedSweep::deskewed(const Eigen::Vector3d& velocity,
++                                                double resolution,double radius) const {
++  Cloud result=points;
++  for(size_t i=0;i<result.size();++i)
++    result[i].getVector3fMap()+=offsets[i]*velocity.cast<float>();
++  return filteredCloud(result,resolution,radius);
++}
++
+ bool RelocalizationManager::trackMotion(Packet& packet,Eigen::Isometry3d& relative) {
+   motion_failure_="invalid IMU or scan timing";
+   if (packet.imu.empty()) return false;
+@@ -505,10 +519,12 @@
+   const Eigen::Vector3d body_velocity=local_pose_.linear().transpose()*local_velocity_;
+   Eigen::Isometry3d predicted=local_pose_;
+   const bool collecting=config_.multi_hypothesis_en && config_.motion_query && state_==State::COLLECTING;
++  const bool inertial=config_.multi_hypothesis_en && config_.direction_check_en && config_.motion_query;
++  const bool estimate_gravity=collecting || (inertial && !motion_.gravityReliable());
+   GravityInterval interval;
+   const Eigen::Vector3d lever=R_imu_lidar_.transpose()*packet.imu_to_lidar;
+   if(config_.multi_hypothesis_en) {
+-    if(!integrateScan(packet,predicted,collecting ? &interval : nullptr)) return false;
++    if(!integrateScan(packet,predicted,(collecting || inertial) ? &interval : nullptr)) return false;
+   } else if (!packet.point_time_from_end.empty()) {
+     if (packet.point_time_from_end.size()!=packet.cloud.size()) return false;
+     for (size_t i=0;i<packet.cloud.size();++i) {
+@@ -524,6 +540,15 @@
+                      (config_.motion_query && config_.gravity_search ? 1.5:1.);
+   const bool wider=scale>1.;
+   const double radius=scale*config_.query_radius;
++  std::optional<TimedSweep> timed;
++  if(inertial && (!anchor_ || first_sweep_) && !packet.point_time_from_end.empty()) {
++    timed.emplace();
++    for(size_t k=0;k<packet.cloud.size();++k) {
++      if(packet.cloud[k].getVector3fMap().squaredNorm()>radius*radius)continue;
++      timed->points.push_back(packet.cloud[k]);
++      timed->offsets.push_back(packet.point_time_from_end[k]);
++    }
++  }
+   packet.cloud=filteredCloud(packet.cloud,config_.fine_resolution,radius);
+   Cloud query;
+   if (wider) query=filteredCloud(packet.cloud,config_.fine_resolution,config_.query_radius);
+@@ -531,6 +556,7 @@
+   // The local map and all predictions remain independent of the global search.
+   if ((wider ? query : packet.cloud).size()<size_t(config_.min_query_points)) { motion_failure_="too few local scan points";return false; }
+   if (!anchor_) {
++    first_sweep_=std::move(timed);
+     previous_scan_=anchor_=packet.cloud.makeShared();
+     if (wider) packet.cloud=std::move(query);
+     collected_=packet.cloud.makeShared();
+@@ -551,6 +577,26 @@
+     predicted.translation()+=local_velocity_*dt;
+   }
+   auto fit=matcher_.refine(packet.cloud,*anchor_,predicted);
++  if(first_sweep_ && timed && fit.success) {
++    // Both angular-only sweeps were measured with the same missing
++    // translation. Use their relative motion to deskew BOTH, then refit.
++    // The time origin remains the end of the very first scan.
++    const Eigen::Vector3d velocity=fit.T_map_lidar.translation()/dt;
++    auto first=first_sweep_->deskewed(velocity,config_.fine_resolution,radius);
++    auto next=timed->deskewed(fit.T_map_lidar.linear().transpose()*velocity,config_.fine_resolution,radius);
++    auto corrected=matcher_.refine(next,first,fit.T_map_lidar);
++    auto first_query=filteredCloud(first,config_.fine_resolution,config_.query_radius);
++    auto next_query=filteredCloud(next,config_.fine_resolution,config_.query_radius);
++    if(corrected.success && first_query.size()>=size_t(config_.min_query_points) &&
++       next_query.size()>=size_t(config_.min_query_points)) {
++      fit=std::move(corrected);
++      anchor_=first.makeShared();
++      collected_=first_query.makeShared();
++      packet.cloud=std::move(next);
++      if(wider)query=std::move(next_query);
++    }
++  }
++  first_sweep_.reset();
+   if (fit.success) {
+     relative=fit.T_map_lidar;
+   } else {
+@@ -565,18 +611,61 @@
+   // Isometry::inverse() (transpose), so keep every committed local rotation on SO(3).
+   relative.linear()=Eigen::Quaterniond(relative.linear()).normalized().toRotationMatrix();
+   if(config_.multi_hypothesis_en) {
++    if(inertial) {
++      // Propagate angular motion at IMU rate. A coherent registration
++      // error is not independent noise at each of thousands of points.
++      // Use a voxel-scale uncertainty floor at half the query radius.
++      const double gyro_var=dt*config_.gyro_std_max*config_.gyro_std_max+dt*dt*motion_.bias_variance;
++      const double scan_var=(config_.map_sigma*config_.map_sigma+
++          config_.fine_resolution*config_.fine_resolution/12.)/std::pow(.5*config_.query_radius,2);
++      const double gain=gyro_var/(gyro_var+scan_var);
++      relative.linear()=Eigen::Quaterniond(predicted.linear()).slerp(gain,Eigen::Quaterniond(relative.linear()))
++          .normalized().toRotationMatrix();
++    }
+     const Eigen::Vector3d measured=(relative.translation()-local_pose_.translation())/dt;
+-    if(collecting) {
++    if(inertial && previous_interval_>0.) {
++      // Closed-loop alpha-beta observer. Differencing successive noisy
++      // velocities a second time fed scan errors straight into the next
++      // deskew, even accelerating in the absence of specific force.
++      double response=.5*(previous_interval_+dt);
++      Eigen::Vector3d error=relative.translation()-predicted.translation();
++      const double position_variance=config_.map_sigma*config_.map_sigma+
++          config_.fine_resolution*config_.fine_resolution/12.;
++      double innovation_variance=position_variance;
++      local_velocity_+=interval.lever_delta_v;
++      if(motion_.gravityReliable()) {
++        // Match the observer time scale to the time required for the
++        // inertial position uncertainty to grow by one spatial noise unit.
++        // A transient match to a moving surface must not set deskew speed.
++        // The frozen gravity covariance already includes the rotation
++        // uncertainty accumulated through the last observation in its fit.
++        const double since_fit=std::max(0.,motion_.rotation_variance-gravity_window_.back().rotation_variance);
++        const double acceleration_variance=motion_.gravity_variance+
++            motion_.gravity.squaredNorm()*since_fit;
++        response=std::max(response,std::pow(position_variance/acceleration_variance,.25));
++        innovation_variance+=.25*std::pow(dt,4)*acceleration_variance;
++        local_velocity_+=interval.delta_v+dt*motion_.gravity;
++      }
++      error/=1.+error.squaredNorm()/((motion_.gravityReliable()?4.:1.)*innovation_variance);
++      const double pole=std::exp(-dt/response);
++      relative.translation()=predicted.translation()+(1.-pole*pole)*error;
++      local_velocity_+=((1.-pole)*(1.-pole)/dt)*error;
++    } else {
++      local_velocity_=measured;
++      if(previous_interval_>0.) {
++        const Eigen::Vector3d acceleration=(measured-previous_velocity_)/(.5*(previous_interval_+dt));
++        local_velocity_+=.5*dt*acceleration;
++      }
++    }
++    if(estimate_gravity) {
+       interval.stamp=packet.stamp;
+       interval.imu_position=relative.translation()-relative.linear()*lever;
+       gravity_window_.push_back(interval);
+       if(gravity_window_.size()>64)gravity_window_.pop_front();
+-    }
+-    // Convert midpoint speed to end-of-interval speed for the next prediction.
+-    local_velocity_=measured;
+-    if(previous_interval_>0.) {
+-      const Eigen::Vector3d acceleration=(measured-previous_velocity_)/(.5*(previous_interval_+dt));
+-      local_velocity_+=.5*dt*acceleration;
++      // An inconclusive launch window must not disable acceleration
++      // throughout a long search. Freeze at the first reliable estimate;
++      // never feed gravity-assisted poses back into the gravity fit.
++      if(!collecting)fitQueryGravity();
+     }
+     previous_velocity_=measured;
+     previous_interval_=dt;
+--- a/src/sa_livo/src/offline_export.cpp
++++ b/src/sa_livo/src/offline_export.cpp
+@@ -270,6 +270,10 @@
+     YAML::Node row;
+     row["termination"]=x.termination;
+     row["stationary_gyro_samples"]=x.stationary;
++    if(r.profile.enabled()) {
++      row["stationary_tilt_dof"]=x.stationary_tilt_sigma>0.?2:0;
++      row["stationary_tilt_sigma_m_s2"]=x.stationary_tilt_sigma;
++    }
+     row["inertial_intervals"]=x.inertial; row["plane_observations"]=x.plane;
+     row["visual_observations"]=x.vision; row["conflicts"]=x.conflicts;
+     row["trusted_keyframes"]=x.trusted.size();
+--- a/src/sa_livo/src/offline_factors.cpp
++++ b/src/sa_livo/src/offline_factors.cpp
+@@ -168,6 +168,48 @@
+     return true;
+   }
+ };
++// The static acceleration norm has already set the metric scale. Only
++// the two transverse components are independent observations. Use the
++// body-frame specific force (including accelerometer bias), not a prior
++// on the front-end attitude. Rotating the world about gravity is free.
++struct InitialTilt {
++  Vec3 gravity,x,y;
++  double sigma;
++  template<class T> bool operator()(const T* q,const T* ba,T* out) const {
++    const V<T> force=Vector<T>(ba)-Rotation<T>(q).conjugate()*gravity.cast<T>();
++    out[0]=x.cast<T>().dot(force)/T(sigma);
++    out[1]=y.cast<T>().dot(force)/T(sigma);
++    return true;
++  }
++};
++
++// Calibration ends before the first integration bracket. Only transfer
++// its static direction if the intervening IMU samples are still quiet.
++// The bridge is a gate, not a second preintegration or an observation.
++static bool startupTilt(const Recording& r,Time start,InitialTilt& factor) {
++  const auto& o=r.origin;
++  if(!o.period || o.first>=o.last || o.last>=start || !o.acc.allFinite() || !(o.acc.norm()>0.))
++    return false;
++  Time last=o.last;
++  double angle=0.;
++  for(const auto& m:r.imu) {
++    if(m.stamp<=o.last)continue;
++    if(m.stamp>=start)break;
++    const double rate=(m.gyro-o.gyro).norm();
++    if(m.stamp<=last || m.stamp-last>maxImuGap || rate>o.max_gyro ||
++       (m.acc-o.scale*o.acc).norm()>3.*o.max_std)return false;
++    angle+=rate*((m.stamp-last)*1.e-9);
++    last=m.stamp;
++  }
++  if(last==o.last || start-last>maxImuGap)return false;
++  angle+=o.max_gyro*((start-last)*1.e-9);
++  const double duration=(o.last-o.first)*1.e-9;
++  const Vec3 direction=o.acc.normalized(),axis=direction.unitOrthogonal();
++  // Match the preintegrator's continuous accelerometer noise density.
++  factor={r.rig.gravity,axis,direction.cross(axis),
++          std::hypot(.06/std::sqrt(duration),r.rig.gravity.norm()*angle)};
++  return true;
++}
+ // Only use quiet samples strictly before the interpolation bracket of the
+ // first integrated interval. The prior cannot count a preintegration twice.
+ size_t stationaryBias(const std::vector<Imu>& imu,Time start,const Vec3& gravity,Vec3& mean) {
+@@ -219,13 +261,15 @@
+     std::vector<double*> parameters;
+     graph.GetParameterBlocksForResidualBlock(id,&parameters);
+     const int rows=graph.GetCostFunctionForResidualBlock(id)->num_residuals();
+-    const bool prior=type==0 && parameters.size()==1;
++    const bool gyro=type==0 && parameters.size()==1;
++    const bool tilt=type==0 && parameters.size()==2;
++    const bool prior=gyro || tilt;
+     LinearMeasurement m;
+     m.frame=prior?0:index.at(parameters.front());
+     m.kind=prior?3:type;
+-    m.offset=prior?9:0;
++    m.offset=gyro?9:0;
+     const size_t variables=parameters.size()-(type?1:0);
+-    m.J.resize(rows,3*variables);
++    m.J.setZero(rows,tilt?15:3*variables);
+     std::vector<double> data(3*rows*parameters.size());
+     std::vector<double*> jacobian;
+     for(size_t j=0;j<parameters.size();j++) jacobian.push_back(data.data()+3*j*rows);
+@@ -234,8 +278,11 @@
+       throw std::runtime_error("joint factor linearization");
+     using Block=Eigen::Map<const Eigen::Matrix<double,Eigen::Dynamic,3,Eigen::RowMajor>>;
+     for(size_t j=0;j<variables;j++) {
+-      const size_t field=prior?3:j%5;
+-      m.J.middleCols<3>(3*j)=Block(jacobian[j],rows,3)*normalizedStep(field,field==0?.5:1.);
++      // The new prior has two non-contiguous blocks, attitude and ba.
++      // Keep the zero columns for position, velocity and gyro bias.
++      const size_t col=tilt?4*j:j;
++      const size_t field=gyro?3:col%5;
++      m.J.middleCols<3>(3*col)=Block(jacobian[j],rows,3)*normalizedStep(field,field==0?.5:1.);
+     }
+     if(type) {
+       m.landmark=parameters.back();
+@@ -318,6 +365,13 @@
+   if(report.stationary)
+     blocks[0].push_back(graph.AddResidualBlock(new ceres::AutoDiffCostFunction<InitialGyro,3,3>(
+         new InitialGyro{mean}),nullptr,root.bg.data()));
++  InitialTilt tilt;
++  // Identical for every calibrated replay, including frozen controls.
++  if(replay && startupTilt(*replay,root.stamp,tilt)) {
++    report.stationary_tilt_sigma=tilt.sigma;
++    blocks[0].push_back(graph.AddResidualBlock(new ceres::AutoDiffCostFunction<InitialTilt,2,4,3>(
++        new InitialTilt(tilt)),nullptr,root.q.coeffs().data(),root.ba.data()));
++  }
+   for(size_t i=1;i<states.size();i++) {
+     auto& a=states[i-1]; auto& b=states[i];
+     if(!support.insert({{Source::Inertial,a.stamp,b.stamp}}))
+--- a/src/sa_livo/tests/ncd_cache_test.cpp
++++ b/src/sa_livo/tests/ncd_cache_test.cpp
+@@ -1,8 +1,45 @@
+ #include <kiss_matcher/ROBINMatching.hpp>
+ #include "localization_fixture.h"
+ #include "ncd_search_trace.h"
++#include "../src/gicp_target_search.h"
+ #include <iostream>
+ #include <stdexcept>
++
++// Equal-distance ties, the inclusive rejection boundary, and out-of-map
++// queries all have to preserve small_gicp's original nearest point.
++void packedSearchMatchesReference() {
++  using namespace sa_localization::detail;
++  std::vector<Eigen::Vector3d> points;
++  for(int i=-18;i<=18;++i)for(int j:{-4,0,4})for(int k:{-2,2})
++    points.emplace_back(i*.5,j,k);
++  auto cloud=std::make_shared<small_gicp::PointCloud>(points);
++  small_gicp::KdTreeBuilder builder;
++  builder.max_leaf_size=4;
++  const small_gicp::KdTree<small_gicp::PointCloud> tree(cloud,builder);
++  const TargetLayout layout(tree.kdtree);
++  const GicpTargetSearch packed(tree,1.,&layout);
++  size_t inside=0,outside=0,boundary=0;
++  for(int i=-44;i<=44;++i)for(double y:{-5.,-3.8,-.2,0.,1.,2.,4.,6.})
++    for(double z:{-3.,-2.05,0.,1.,2.,3.}) {
++      const Eigen::Vector4d q(i*.25,y,z,1.);
++      size_t got,expected;
++      double actual,distance;
++      REQUIRE(tree.nearest_neighbor_search(q,&expected,&distance)==1);
++      const auto found=packed.nearest(q,&got,&actual);
++      REQUIRE(bool(found)==(distance<=1.));
++      if(found) {
++        REQUIRE(got==expected && actual==distance);
++        ++inside;
++        if(distance==1.)++boundary;
++      } else ++outside;
++    }
++  REQUIRE(inside && outside && boundary);
++  const small_gicp::KdTree<small_gicp::PointCloud> other(cloud,builder);
++  bool rejected=false;
++  try {GicpTargetSearch mismatched(other,1.,&layout);}
++  catch(const std::invalid_argument&) {rejected=true;}
++  REQUIRE(rejected);
++}
+ 
+ void refinement_context_equivalence_and_invalidation() {
+   using namespace sa_localization;
+@@ -74,6 +111,7 @@
+ int main() {
+   using Matcher=kiss_matcher::ROBINMatching;
+   try {
++    packedSearchMatchesReference();
+     refinement_context_equivalence_and_invalidation();
+     preparedGlobalSeeds();
+     std::vector<Eigen::Vector3f> a,b;
+--- a/src/sa_livo/tests/ncd_search_trace_test.cpp
++++ b/src/sa_livo/tests/ncd_search_trace_test.cpp
+@@ -110,6 +110,48 @@
+   auto overflow=matcher.matchPlanned(query,many,Eigen::Vector3d(0,0,-1),cancel,nullptr,limited,&trace);
+   REQUIRE(!overflow.success && !overflow.search_complete);
+   REQUIRE(trace.proposals.size()==13);
++}
++
++void PrefetchPreservesSearch() {
++  auto cfg=fixture::config();
++  cfg.direction_check_en=cfg.multi_hypothesis_en=true;
++  cfg.query_radius=9.;cfg.tile_size=40.;cfg.tile_stride=18.;
++  const auto source=fixture::cloud("query");
++  Cloud scene;
++  for(double x:{0.,60.})for(auto p:source) {
++    p.x+=x;
++    scene.push_back(p);
++  }
++  PriorMapManager map(cfg,fixture::map()->metadata(),scene);
++  KissRelocalizer matcher(cfg);
++  std::atomic<bool> cancel{false};
++  const Eigen::Vector3d down(0.,0.,-1.);
++  SearchTrace serial,prefetched;
++  serial.record_correspondences=prefetched.record_correspondences=true;
++  // A user-provided clock must only be accessed from the calling thread.
++  serial.seconds=[] {return 0.;};
++  for(auto* log:{&serial,&prefetched}) {
++    matcher.matchTraced(source,map,down,cancel,nullptr,log);
++    REQUIRE(log->complete && log->work.size()>1 && !log->proposals.empty());
++  }
++  REQUIRE(!serial.correspondences.empty() && serial.correspondences==prefetched.correspondences);
++  REQUIRE(serial.target_hits==prefetched.target_hits && serial.target_builds==prefetched.target_builds);
++  REQUIRE(serial.work.size()==prefetched.work.size());
++  for(size_t i=0;i<serial.work.size();++i) {
++    const auto& a=serial.work[i];const auto& b=prefetched.work[i];
++    REQUIRE(a.tile==b.tile && a.parent==b.parent && a.point_digest==b.point_digest);
++    REQUIRE(a.levels==b.levels && a.residual==b.residual && a.feature_work==b.feature_work);
++  }
++  REQUIRE(serial.proposals.size()==prefetched.proposals.size());
++  for(size_t i=0;i<serial.proposals.size();++i) {
++    const auto& a=serial.proposals[i];const auto& b=prefetched.proposals[i];
++    REQUIRE(a.job==b.job && a.level==b.level && a.pairs==b.pairs && a.opposite==b.opposite);
++    REQUIRE(a.seed.matrix().isApprox(b.seed.matrix(),1.e-7));
++    REQUIRE(a.fit.reason==b.fit.reason && a.fit.success==b.fit.success);
++  }
++  REQUIRE(serial.candidates.size()==prefetched.candidates.size());
++  for(size_t i=0;i<serial.candidates.size();++i)
++    REQUIRE(serial.candidates[i].T_map_lidar.matrix().isApprox(prefetched.candidates[i].T_map_lidar.matrix(),1.e-7));
+ }
+ 
+ void OppositeHeadingCoverage() {
+@@ -437,6 +479,7 @@
+ }
+ int main(int argc,char** argv) {
+   return test_support::run(argc,argv,{
++    {"PrefetchPreservesSearch",PrefetchPreservesSearch},
+     {"AxialReliefRecall",AxialReliefRecall},{"SparseWallCoverage",SparseWallCoverage},
+     {"OppositeHeadingCoverage",OppositeHeadingCoverage},{"DuplicateSeedsRetainPlaceScore",duplicateSeedsRetainPlaceScore},{"residual_cache_preserves_all_logical_jobs",residual_cache_preserves_all_logical_jobs},{"bounded_pruning_requires_full_pose_domain",bounded_pruning_requires_full_pose_domain},{"incomplete_search_with_and_without_trace",incomplete_search_with_and_without_trace},{"StageDeadline",stageDeadline},{"ResidualLimits",residualLimits},{"SecondTileTimeout",cutoffInSecondTile},{"HiddenInResidual",hiddenInResidual},{"SparseWideMapKeepsAllPlaces",sparseWideMapKeepsAllPlaces},{"TranslatedMapAndCompetingPlaces",translatedMapAndCompetingPlaces}});
+ }
+--- a/src/sa_livo/tests/offline_contract.h
++++ b/src/sa_livo/tests/offline_contract.h
+@@ -336,6 +336,31 @@
+   }
+ }
+ inline void ReleaseSupportedMotion() {
++  // An independent static accelerometer mean contributes exactly two
++  // tangent rows to the initial prior. The norm was used for scale already.
++  auto trial=[](bool calibrated,bool rotating,bool tilt) {
++    Motion motion(false);
++    auto rec=motionRecording(motion);
++    rec.profile.variant="C5";
++    if(calibrated) {
++      rec.origin.first=10000000; rec.origin.last=1010000000;
++      rec.origin.period=10000000; rec.origin.acc=-rec.rig.gravity;
++      for(int i=109;i>=1;--i)
++        rec.imu.insert(rec.imu.begin(),{i*10000000LL,motion.bg,-rec.rig.gravity});
++      if(rotating)rec.imu[104].gyro.x()+=.2;
++    }
++    auto& root=motion.b.states.front();
++    if(tilt)root.q=Quat(Eigen::AngleAxisd(.01,Vec3::UnitY()));
++    else root.ba.z()=.01;
++    return solve(motion.b,rec,120);
++  };
++  const auto without=trial(false,false,true), with=trial(true,false,true);
++  REQUIRE(with.stationary_tilt_sigma>0 && without.stationary_tilt_sigma==0.);
++  REQUIRE(with.initial[0]>without.initial[0]);
++  REQUIRE(with.windows[0].trace[3]>without.windows[0].trace[3]);
++  REQUIRE(with.windows[0].measured.isApprox(without.windows[0].measured,1.e-9));
++  REQUIRE(trial(true,true,true).initial[0]==without.initial[0]);
++  REQUIRE(trial(true,false,false).initial[0]==trial(false,false,false).initial[0]);
+   Motion m(false);
+   auto r=motionRecording(m);
+   r.profile.variant="C5";
+--- a/src/sa_livo/tests/relocalization_lifecycle_test.cpp
++++ b/src/sa_livo/tests/relocalization_lifecycle_test.cpp
+@@ -40,8 +40,22 @@
+       REQUIRE(!manager.ingest(next(mode==AlreadyVisible)));
+     drain();
+     REQUIRE(manager.state()==State::VERIFYING && manager.hypotheses()==2);
++    const auto session=manager.querySession();
++    // A one-second query can launch before its tilt is supported. Two
++    // transverse scans during that period must not force a new search.
++    REQUIRE(!manager.localMotion().gravityReliable());
++    for(int k=0;k<2;++k) {
++      REQUIRE(!manager.ingest(next(true)));
++      drain();
++      REQUIRE(!manager.localMotion().gravityReliable());
++      REQUIRE(manager.hypotheses()==2 && manager.querySession()==session);
++    }
++    while(i<16 && !manager.localMotion().gravityReliable()) {
++      REQUIRE(!manager.ingest(next(mode==AlreadyVisible)));
++      drain();
++      REQUIRE(manager.hypotheses()==2 && manager.querySession()==session);
++    }
+     REQUIRE(manager.localMotion().gravityReliable());
+-    const auto session=manager.querySession();
+     // A single transient patch, then two fresh scans of the same wall.
+     for(bool seen:{true,false,true}) {
+       REQUIRE(!manager.ingest(next(seen)));
+@@ -383,6 +397,104 @@
+   }
+   return p;
+ }
++// The first sweep of a moving cold start needs a translational deskew
++// once speed becomes measurable. A later launch must not freeze a failed
++// short-window gravity estimate for the entire search.
++void SearchMotionContinuity() {
++  const Cloud world=fixture::cloud("query");
++  for(int mode=0;mode<5;++mode) {
++    auto cfg=fixture::config();
++    cfg.direction_check_en=cfg.multi_hypothesis_en=cfg.motion_query=true;
++    cfg.stationary_frames=3;cfg.stationary_seconds=.25;
++    const auto blocked=[](const Cloud&,const Eigen::Vector3d&,const std::atomic<bool>& stop) {
++      while(!stop.load())std::this_thread::sleep_for(std::chrono::milliseconds(1));
++      return MatchResult{};
++    };
++    RelocalizationManager manager(cfg,fixture::map(),Eigen::Matrix3d::Identity(),blocked);
++    double max_error=0.,max_speed_error=0.,max_angle=0.;
++    const double speed=2.4;
++    for(int i=0;i<=17;++i) {
++      Packet p;
++      p.stamp=10.+.1*i;p.scan_id=uint64_t(std::llround((p.stamp-.09)*1.e9));
++      for(int k=0;k<=10;++k)p.imu.push_back({p.stamp-.1+.01*k,Eigen::Vector3d(0,0,(mode==2 || mode==4)?5.:9.81)});
++      for(size_t j=0;j<world.size();++j) {
++        const double offset=-.09*(j%31)/30.;
++        Eigen::Vector3d xyz=world[j].getVector3fMap().cast<double>();
++        xyz.x()-=speed*(.1*i+offset);
++        // Two sweeps follow a moving surface despite the inertial coast.
++        if((mode==4 && i==12) || (mode==3 && (i==12 || i==13)))xyz.x()+=.20;
++        // A brief coherent scan error should not turn a straight-line
++        // coast into a rotation or large changes in deskew velocity.
++        if(mode==1 && i==11) {
++          xyz.x()+=.09;
++          xyz=Eigen::AngleAxisd(.015,Eigen::Vector3d::UnitZ())*xyz;
++        }
++        p.point_time_from_end.push_back(float(offset));
++        p.cloud.emplace_back(xyz.x(),xyz.y(),xyz.z());
++      }
++      REQUIRE(!manager.ingest(p));
++      // A near-perfect short fit still shares a common scan pose error.
++      // Accumulating more points cannot replace a temporal baseline.
++      if(i==10) REQUIRE(!manager.localMotion().gravityReliable());
++      if(i>=4) {
++        REQUIRE(manager.state()==State::RELOCALIZING);
++        const auto& motion=manager.localMotion();
++        max_error=std::max(max_error,std::abs(motion.pose.translation().x()-.1*i*speed));
++        max_speed_error=std::max(max_speed_error,std::abs(motion.velocity.x()-speed));
++        max_angle=std::max(max_angle,Eigen::AngleAxisd(motion.pose.linear()).angle());
++      }
++    }
++    REQUIRE(max_error<.08);
++    REQUIRE(max_speed_error<.50);
++    REQUIRE(max_angle<.008);
++    REQUIRE(manager.localMotion().gravityReliable()==(mode!=2 && mode!=4));
++    manager.clockReset();
++    REQUIRE(!manager.localMotion().gravityReliable());
++    REQUIRE(manager.localMotion().velocity.isZero());
++  }
++  // A LiDAR offset from a coasting IMU acquires transverse speed
++  // during a turn even before the gravity estimate can be trusted.
++  // The previous physical IMU sample need not be at the scan boundary.
++  for(bool brackets:{false,true}) {
++    auto cfg=fixture::config();
++    cfg.direction_check_en=cfg.multi_hypothesis_en=cfg.motion_query=true;
++    cfg.stationary_frames=3;cfg.stationary_seconds=.25;
++    RelocalizationManager manager(cfg,fixture::map(),Eigen::Matrix3d::Identity(),
++        [](const Cloud&,const Eigen::Vector3d&,const std::atomic<bool>& stop) {
++          while(!stop.load())std::this_thread::sleep_for(std::chrono::milliseconds(1));
++          return MatchResult{};
++        });
++    const Eigen::Vector3d arm(.48,-.04,.02),coast(1.7,0.,0.);
++    const auto rate=[](double t){return 1.2*std::max(0.,t-.4);};
++    auto rotation=[&](double t){return Eigen::AngleAxisd(.5*rate(t)*(t-.4),Eigen::Vector3d::UnitZ());};
++    double last=-.1,t=0.;
++    for(int i=0;i<16;++i) {
++      Packet p;p.imu_to_lidar=arm;p.stamp=10.+t;
++      p.scan_id=uint64_t(std::llround((p.stamp-.07)*1.e9));
++      auto sample=[&](double s) {
++        p.imu.push_back({10.+s,Eigen::Vector3d(0,0,5.),Eigen::Vector3d(0,0,rate(s))});
++      };
++      if(brackets)sample(last-.015);
++      for(int j=0;j<=10;++j)sample(last+(t-last)*j/10.);
++      if(brackets)sample(t+.015);
++      for(size_t k=0;k<world.size();++k) {
++        const double off=-.07*(k%31)/30.,s=t+off;
++        const Eigen::Vector3d pt=rotation(s).inverse()*(world[k].getVector3fMap().cast<double>()-s*coast+arm)-arm;
++        p.point_time_from_end.push_back(float(off));
++        p.cloud.emplace_back(pt.x(),pt.y(),pt.z());
++      }
++      REQUIRE(!manager.ingest(p));
++      if(i>6) {
++        const auto& motion=manager.localMotion();
++        REQUIRE(manager.state()==State::RELOCALIZING && !motion.gravityReliable());
++        const Eigen::Vector3d v=coast+rotation(t)*(Eigen::Vector3d(0.,0.,rate(t)).cross(arm));
++        REQUIRE((motion.velocity-v).norm()<.08);
++      }
++      last=t;
++      t+=(i%2?.12:.08);
++    }
++  }
++}
+ void MovingGravityWindow() {
+   // Constant world acceleration and yaw acceleration. A few mm of periodic
+   // range jitter make a three-frame second difference unreliable.
+@@ -739,6 +851,7 @@
+     {"CancelStaleVerifier",CancelStaleVerifier},
+     {"OneClusterStillPending",OneClusterStillPending},
+     {"MovingGravityWindow",MovingGravityWindow},
++    {"SearchMotionContinuity",SearchMotionContinuity},
+     {"MovingQueryContinuity",MovingQueryContinuity},
+     {"IndependentVerificationAfterSelection",IndependentVerificationAfterSelection},
+     {"StaticImuGap",stationaryGap},

@@ -1,0 +1,8 @@
+Graph and reference labels: 164 return queries, 137 positives, 0 hits.
+Off/on sensor counts and timestamp digests match. Raw trajectories identical.
+return progress 1438 valid 0 poses 0 global queries 1 verdict FAIL
+static_0 progress 396 valid 0 poses 0 global queries 1 verdict FAIL
+motion_155 progress 397 valid 0 poses 0 global queries 3 verdict FAIL
+motion_205 progress 396 valid 0 poses 0 global queries 3 verdict FAIL
+motion_239 progress 397 valid 0 poses 0 global queries 3 verdict FAIL
+Shared static query confirmed. Evidence checks complete.

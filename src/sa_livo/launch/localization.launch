@@ -14,6 +14,18 @@
   <arg name="output_dir" default="$(find sa_livo)/Log/result/localization/$(anon run)" />
   <param name="use_sim_time" value="$(arg use_sim_time)" />
   <node pkg="sa_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true">
+    <!-- A previous launch can leave optional sensor settings on the master. -->
+    <rosparam>
+      saif: {observability_en: false, observability_tau: 1.0}
+      sa_vio: {local_quality_en: false}
+      evaluation: {record_observations: false}
+      localization: {gravity_search: false, continue_after_motion: false, map_index_path: "",
+                     multi_hypothesis_en: false, full_scan_quality_en: false, full_scan_max_age: 0.25,
+                     async_verify_en: false, direction_check_en: false, cross_view_en: false,
+                     evidence_path: "", evidence_sha256: "",
+                     query_image_capacity: 8, query_image_seconds: 1.0, motion_imu_gap: 0.05,
+                     motion_local_scale: 1.5, motion_parallax: 0.1}
+    </rosparam>
     <rosparam command="load" file="$(arg sensor_params_file)" />
     <rosparam command="load" file="$(arg camera_params_file)" />
     <rosparam command="load" file="$(arg localization_params_file)" />

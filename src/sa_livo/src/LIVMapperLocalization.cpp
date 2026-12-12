@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "LIVMapper.h"
 #include "localization_state.h"
+#include <opencv2/imgcodecs.hpp>
 #include <pcl_conversions/pcl_conversions.h>
 #include <Eigen/Cholesky>
 #include <algorithm>
 #include <filesystem>
+#include <set>
 
 void LIVMapper::readLocalizationParameters()
 {
 #define LOC_PARAM(field) node.param("localization/" #field,localization_config_.field,localization_config_.field)
   LOC_PARAM(enabled); LOC_PARAM(map_path); LOC_PARAM(metadata_path); LOC_PARAM(calibration_id); LOC_PARAM(frame_id);
+  LOC_PARAM(async_verify_en); LOC_PARAM(direction_check_en); LOC_PARAM(cross_view_en);
+  LOC_PARAM(evidence_path); LOC_PARAM(evidence_sha256);
+  LOC_PARAM(full_scan_quality_en); LOC_PARAM(full_scan_max_age);
   LOC_PARAM(map_sigma); LOC_PARAM(kiss_resolution); LOC_PARAM(fine_resolution); LOC_PARAM(query_radius);
   LOC_PARAM(tile_size); LOC_PARAM(tile_stride); LOC_PARAM(min_inliers); LOC_PARAM(min_query_points); LOC_PARAM(threads);
   LOC_PARAM(whole_map_max_voxels);
@@ -18,6 +23,10 @@ void LIVMapper::readLocalizationParameters()
   LOC_PARAM(ambiguity_overlap); LOC_PARAM(ambiguity_rmse); LOC_PARAM(match_timeout); LOC_PARAM(retry_delay); LOC_PARAM(max_attempts);
   LOC_PARAM(stationary_seconds); LOC_PARAM(stationary_frames); LOC_PARAM(stationary_translation); LOC_PARAM(stationary_rotation_deg);
   LOC_PARAM(motion_query);
+  LOC_PARAM(multi_hypothesis_en); LOC_PARAM(map_index_path);
+  LOC_PARAM(motion_imu_gap); LOC_PARAM(motion_local_scale); LOC_PARAM(motion_parallax);
+  LOC_PARAM(query_image_capacity); LOC_PARAM(query_image_seconds);
+  LOC_PARAM(continue_after_motion); LOC_PARAM(gravity_search);
   bool save_queries=false;
   node.param("evaluation/save_relocalization_queries",save_queries,false);
   if(save_queries) node.getParam("evaluation/output_dir",localization_config_.query_record_dir);
@@ -46,6 +55,14 @@ void LIVMapper::readLocalizationParameters()
 void LIVMapper::initializeLocalization()
 {
   if(!localization_config_.enabled) return;
+  if(!localization_config_.query_record_dir.empty()) {
+    const auto path=std::filesystem::path(localization_config_.query_record_dir)/"sensor_queues.csv";
+    std::filesystem::create_directories(path.parent_path());
+    if(std::filesystem::exists(std::filesystem::symlink_status(path))) throw std::runtime_error("queue log exists");
+    localization_queue_log_.exceptions(std::ios::badbit|std::ios::failbit);
+    localization_queue_log_.open(path);
+    localization_queue_log_<<"ros_ns,processed_ns,lidar_peak,imu_peak,image_peak,lidar_drops,imu_drops,image_drops\n";
+  }
   const auto map_prepare_start=std::chrono::steady_clock::now();
   prior_map_=sa_localization::PriorMapManager::load(localization_config_);
   ROS_INFO("[ LOCALIZATION ] query-independent map preparation: %.3f s",
@@ -56,6 +73,23 @@ void LIVMapper::initializeLocalization()
   voxelmap_manager->loadPriorMap(points,localization_config_.map_sigma);
   voxelmap_manager->world_frame_=world_frame_;
   lidar_map_inited=true;
+  if(localization_config_.multi_hypothesis_en && img_en && vio_manager->cam) {
+    auto camera=std::make_shared<sa_localization::QueryCamera>();
+    auto* model=vio_manager->cam;
+    camera->T_camera_lidar.linear()<<MAT_FROM_ARRAY(cameraextrinR);
+    camera->T_camera_lidar.translation()<<VEC_FROM_ARRAY(cameraextrinT);
+    camera->width=model->width();camera->height=model->height();
+    camera->focal=std::max(model->fx(),model->fy());
+    camera->project=[model](const Eigen::Vector3d& X){return model->world2cam(X);};
+    camera->ray=[model](const Eigen::Vector2d& uv){return model->cam2world(uv);};
+    if(!image_valid_mask_.empty()) {
+      auto mask=cv::imread(image_valid_mask_,cv::IMREAD_GRAYSCALE);
+      if(mask.empty() || mask.cols!=camera->width || mask.rows!=camera->height)
+        throw std::invalid_argument("invalid localization camera mask");
+      camera->mask=std::make_shared<const cv::Mat>(std::move(mask));
+    }
+    localization_config_.query_camera=std::move(camera);
+  }
   localization_.reset(new sa_localization::RelocalizationManager(localization_config_,prior_map_,extR));
   localization_base_seq_=seq_name;
   localization_status_pub_=nh.advertise<sa_livo::LocalizationStatus>("/localization/status",10,true);
@@ -80,6 +114,10 @@ bool LIVMapper::requestRelocalization(std_srvs::Trigger::Request&,std_srvs::Trig
     revokeImuLocked("manual relocalization request");
     imu_wait_reported_ = true; // The explicit manual request already reset the state machine.
     localization_->request("manual relocalization request");
+    if(localization_config_.multi_hypothesis_en) {
+      ++image_time_epoch_; // Also reject callbacks still decoding an old image.
+      img_buffer.clear();img_time_buffer.clear();img2_buffer.clear();img2_time_buffer.clear();
+    }
     LidarMeasures=LidarMeasureGroup(); lidar_pushed=false;
   }
   response.success=true; response.message="request accepted; completion is reported on /localization/status";
@@ -151,7 +189,7 @@ bool LIVMapper::localizationOutputAllowed() const
   if(!localization_->valid()) return false;
   if(!direct_bag_path_.empty()) return true; // offline replay has no live ROS clock deadline
   const double now=ros::Time::now().toSec();
-  return now>=localization_ros_time_ &&
+  return localization_->validAt(now) && now>=localization_ros_time_ &&
          now-localization_->quality().stamp<=2*localization_config_.sensor_timeout;
 }
 
@@ -163,10 +201,18 @@ bool LIVMapper::processLocalization()
   localization_ros_time_=ros_now;
   {
     std::lock_guard<std::mutex> lock(mtx_buffer);
+    if(localization_queue_log_.is_open() &&
+       (ros_now<last_queue_report_ || ros_now-last_queue_report_>.05 || localization_buffer_overrun_)) {
+      const auto& q=localization_queues_;
+      localization_queue_log_<<std::llround(ros_now*1e9)<<','<<std::llround(localization_->processedStamp()*1e9)
+        <<','<<q.lidar<<','<<q.imu<<','<<q.image<<','<<q.lidar_drops<<','<<q.imu_drops<<','<<q.image_drops<<std::endl;
+      last_queue_report_=ros_now;
+    }
     if (localization_clock_reset_.exchange(false)) {
       revokeImuLocked("clock rollback");
       localization_->clockReset();
       imu_wait_reported_ = true;
+      independent_echoes_.clear();
       lid_raw_data_buffer.clear(); lid_header_time_buffer.clear(); imu_buffer.clear();
       img_buffer.clear(); img_time_buffer.clear(); img2_buffer.clear(); img2_time_buffer.clear();
       LidarMeasures=LidarMeasureGroup(); lidar_pushed=false; localization_boundary_.reset();
@@ -176,8 +222,10 @@ bool LIVMapper::processLocalization()
       ++image_time_epoch_;
       path.poses.clear();
     }
-    if (localization_buffer_overrun_.exchange(false))
+    if (localization_buffer_overrun_.exchange(false)) {
+      independent_echoes_.clear();
       revokeImuLocked("sensor queue overrun; discarded integration continuity");
+    }
     if (imu_discontinuous_ && !imu_wait_reported_) {
       localization_->sensorWait(imu_rejection_reason_);
       LidarMeasures=LidarMeasureGroup();
@@ -188,9 +236,11 @@ bool LIVMapper::processLocalization()
   localization_->poll();
   direct_localization_pause_=localization_->state()==sa_localization::State::RELOCALIZING;
   double lidar_stamp,imu_stamp;
+  uint64_t boundary_revision;
   {
     std::lock_guard<std::mutex> lock(mtx_buffer);
     lidar_stamp=last_timestamp_lidar; imu_stamp=last_timestamp_imu;
+    boundary_revision=propagation_revision_;
   }
   const double now=direct_bag_path_.empty() ? ros::Time::now().toSec() : std::max(lidar_stamp,imu_stamp);
   if(lidar_stamp>=0 && imu_stamp>=0 && now>0 &&
@@ -202,6 +252,15 @@ bool LIVMapper::processLocalization()
       localization_->sensorWait("LiDAR or IMU stream is stale");
     }
     LidarMeasures=LidarMeasureGroup(); lidar_pushed=false;
+  }
+  if(localization_->hasConfirmedAtBoundary()) {
+    // Do not dequeue the next scan to deliver a result already at the
+    // current IMU boundary. A replay clock can lag sensor callbacks.
+    const auto clock=direct_bag_path_.empty()?now:localization_->processedStamp();
+    if(localization_->takeConfirmedAtBoundary(boundary_revision,clock))
+      applyRelocalization(localization_->recovery(),boundary_revision);
+    publishLocalizationStatus();
+    return true;
   }
   if(direct_bag_path_.empty() && localization_->processesTracking()) {
     const double stamp=localization_->quality().stamp;
@@ -229,6 +288,11 @@ bool LIVMapper::processLocalization()
     if (localization_clock_reset_ || localization_buffer_overrun_ || (imu_discontinuous_ && !imu_wait_reported_) ||
         lid_raw_data_buffer.empty()) return true;
     packet_revision = propagation_revision_;
+    packet.propagation_version=packet_revision;
+    if(localization_config_.multi_hypothesis_en) {
+      packet.session=localization_->querySession();packet.imu_to_lidar=extT;
+      packet.acc_bias=trusted_acc_bias_;packet.gyro_bias=trusted_gyro_bias_;
+    }
     const auto cloud=lid_raw_data_buffer.front();
     if(!cloud || cloud->size()<2) {
       lid_raw_data_buffer.pop_front(); lid_header_time_buffer.pop_front(); sig_buffer.notify_all(); return true;
@@ -260,15 +324,58 @@ bool LIVMapper::processLocalization()
       packet.imu.push_back({stamp2Sec(m.header.stamp),V3D(m.linear_acceleration.x,m.linear_acceleration.y,m.linear_acceleration.z),
         V3D(m.angular_velocity.x,m.angular_velocity.y,m.angular_velocity.z)});
     }
+    const bool need_point_times=localization_config_.direction_check_en || localization_config_.motion_query || localization_config_.continue_after_motion;
+    if(localization_config_.multi_hypothesis_en && need_point_times && !imu_buffer.empty() && !packet.imu.empty() &&
+       packet.imu.back().stamp<packet.stamp) {
+      // Interpolate the right endpoint without consuming the next segment.
+      const auto& m=*imu_buffer.front();
+      const auto& left=packet.imu.back();
+      const double dt=stamp2Sec(m.header.stamp)-left.stamp;
+      if(dt>0 && dt<=localization_config_.motion_imu_gap) {
+        const double f=(packet.stamp-left.stamp)/dt;
+        sa_localization::ImuSample endpoint{packet.stamp,
+          (1-f)*left.acceleration+f*V3D(m.linear_acceleration.x,m.linear_acceleration.y,m.linear_acceleration.z),
+          (1-f)*left.gyro+f*V3D(m.angular_velocity.x,m.angular_velocity.y,m.angular_velocity.z)};
+        if(localization_config_.motion_query || localization_config_.continue_after_motion)
+          packet.imu.push_back(endpoint);
+        else packet.evidence_boundary=endpoint;
+      }
+    }
+    const auto head=lid_header_time_buffer.front();
+    const auto raw=scan_source_ns_.find(head);
+    packet.scan_id=raw==scan_source_ns_.end()?ros::Time(head).toNSec():raw->second;
+    if(localization_config_.direction_check_en) {
+      auto it=independent_echoes_.find(head);
+      if(it!=independent_echoes_.end()) {
+        packet.scan_id=it->second.header_ns;
+        packet.independent=std::move(it->second.points);
+        independent_echoes_.erase(it);
+      }
+    }
     packet.cloud.reserve(cloud->size());
-    if (localization_config_.motion_query) packet.point_time_from_end.reserve(cloud->size());
+    if (need_point_times) packet.point_time_from_end.reserve(cloud->size());
     for(const auto& p:*cloud) {
       packet.cloud.push_back(pcl::PointXYZ(p.x,p.y,p.z));
-      if (localization_config_.motion_query)
+      if (need_point_times)
         packet.point_time_from_end.push_back(float(double(p.curvature)/1000.-duration));
     }
     lid_raw_data_buffer.pop_front(); lid_header_time_buffer.pop_front();
-    while(!img_time_buffer.empty() && img_time_buffer.front()+exposure_time_init<=packet.stamp) { img_time_buffer.pop_front(); img_buffer.pop_front(); }
+    while(!img_time_buffer.empty() && img_time_buffer.front()+exposure_time_init<=packet.stamp) {
+      if(localization_config_.multi_hypothesis_en) {
+        sa_localization::QueryImage image;
+        image.session=packet.session;image.calibration_id=localization_config_.calibration_id;
+        image.model=localization_config_.query_camera;
+        image.header_ns=img_time_buffer.front().header_ns;
+        image.correction_ns=std::llround(img_time_offset*1e9)+std::llround(exposure_time_init*1e9);
+        image.stamp=img_time_buffer.front().synchronized+exposure_time_init;
+        // The callback already owns its decoded image. Transfer that buffer
+        // before popping it and leave all feature extraction outside this lock.
+        image.pixels=std::make_shared<const cv::Mat>(std::move(img_buffer.front()));
+        packet.images.push_back(std::move(image));
+        if(packet.images.size()>size_t(localization_config_.query_image_capacity))packet.images.erase(packet.images.begin());
+      }
+      img_time_buffer.pop_front(); img_buffer.pop_front();
+    }
     while(!img2_time_buffer.empty() && img2_time_buffer.front()<=packet.stamp) { img2_time_buffer.pop_front(); img2_buffer.pop_front(); }
     sig_buffer.notify_all();
   }
@@ -290,8 +397,23 @@ void LIVMapper::applyRelocalization(const sa_localization::Recovery& recovery,
 {
   {
   std::lock_guard<std::mutex> lock(mtx_buffer);
+  if(localization_config_.async_verify_en && localization_boundary_ &&
+     stamp2Sec(localization_boundary_->header.stamp)>recovery.stamp+1.e-6) {
+    localization_->sensorWait("IMU boundary ahead of verified recovery");
+    return;
+  }
+  if(localization_config_.async_verify_en && (localizationSensorsStaleLocked() ||
+     (direct_bag_path_.empty() && ros::Time::now().toSec()-recovery.stamp>localization_config_.sensor_timeout))) {
+    localization_->sensorWait("stale sensor time before recovery");
+    return;
+  }
   if (!localization_boundary_ || localization_clock_reset_ || localization_buffer_overrun_ ||
-      (packet_revision && *packet_revision != propagation_revision_)) return;
+      (localization_config_.multi_hypothesis_en && recovery.session!=localization_->querySession()) ||
+      (packet_revision && *packet_revision != propagation_revision_)) {
+    if(packet_revision && *packet_revision != propagation_revision_)
+      localization_->sensorWait("stale propagation revision before recovery");
+    return;
+  }
   Eigen::Isometry3d extrinsic=Eigen::Isometry3d::Identity(); extrinsic.linear()=extR; extrinsic.translation()=extT;
   const StatesGroup restored=makeRecoveredState(recovery,extrinsic,prior_map_->metadata().gravity,trusted_acc_bias_,
                                                 localization_config_,trusted_gyro_bias_);
@@ -307,6 +429,7 @@ void LIVMapper::applyRelocalization(const sa_localization::Recovery& recovery,
   latest_ekf_time=recovery.stamp; last_imu_prop_dt_=0; ekf_finish_once=true; state_update_flg=true; new_imu=false;
   prop_imu_buffer.clear();
   LidarMeasures=LidarMeasureGroup(); LidarMeasures.last_lio_update_time=recovery.stamp; lidar_pushed=false;
+  combined_tail_=false; complete_scans_={}; scan_sizes_.clear(); quality_points_.clear(); accuracy_pending_points_.clear();
   while(!lid_header_time_buffer.empty() && lid_header_time_buffer.front()<recovery.stamp) { lid_header_time_buffer.pop_front(); lid_raw_data_buffer.pop_front(); }
   while(!imu_buffer.empty() && stamp2Sec(imu_buffer.front()->header.stamp)<=recovery.stamp) imu_buffer.pop_front();
   if (imu_prop_enable) {
@@ -373,12 +496,72 @@ sa_localization::Quality LIVMapper::getTrackingQuality(bool visual) const
   return q;
 }
 
+void LIVMapper::completeScanQuality(sa_localization::Quality& q)
+{
+  if(!q.solved || !q.finite || !feats_undistort || quality_points_.size()!=feats_undistort->size()) {
+    complete_scans_={};
+    q.solved=false;
+    return;
+  }
+  auto& map=*voxelmap_manager;
+  const auto& cfg=map.config_setting_;
+  const M3D R=_state.rot_end*extR;
+  const V3D t=_state.rot_end*extT+_state.pos_end;
+  // Only score once all original point IDs are present. Re-sample in a
+  // fixed grid after assembly to avoid camera-dependent voxel counts.
+  for(size_t i=0;i<quality_points_.size();++i) {
+    const auto [id,index]=quality_points_[i];
+    auto it=scan_sizes_.find(id);
+    if(it==scan_sizes_.end()) continue;
+    const auto& p=(*feats_undistort)[i];
+    auto points=complete_scans_.observe(id,it->second,index,R*V3D(p.x,p.y,p.z)+t);
+    if(!points) continue;
+    scan_sizes_.erase(it);
+    std::set<std::array<int64_t,3>> cells;
+    const double leaf=std::max(.01,filter_size_surf_min);
+    int matches=0,n=0;
+    double ss=0.;
+    for(const V3D& w:*points) {
+      auto cell=(w/leaf).array().floor().cast<int64_t>().eval();
+      if(!cells.insert({cell[0],cell[1],cell[2]}).second) continue;
+      pointWithVar v{};
+      v.point_w=w; v.point_b=R.transpose()*(w-t);
+      calcBodyCov(v.point_b,cfg.dept_err_,cfg.beam_err_,v.body_var,cfg.near_range_extra_m_,cfg.near_range_scale_m_);
+      v.var_nostate=R*v.body_var*R.transpose();
+      v.var=v.var_nostate+_state.cov.block<3,3>(3,3);
+      bool hit=false;
+      PointToPlane plane;
+      if(cfg.adaptive_support_en_) map.build_single_residual_v2(v,hit,plane);
+      else map.build_single_residual_sa(v,hit,plane);
+      if(!hit) continue;
+      Eigen::Matrix<double,6,1> J;
+      J << w-plane.center_,-plane.normal_;
+      const double variance=cfg.epsilon0_+cfg.plane_var_scale_*J.dot(plane.plane_var_*J)+
+                            plane.normal_.dot(v.var_nostate*plane.normal_);
+      const double err=plane.normal_.dot(w)+plane.d_;
+      if(!std::isfinite(err) || !(variance>0.) || !std::isfinite(variance)) continue;
+      ss+=err*err; ++n;
+      if(err*err<=variance*cfg.chi2_thres_) ++matches;
+    }
+    q.scans.push_back({id,int(cells.size()),matches,n?std::sqrt(ss/n):0.});
+    ROS_INFO_STREAM("[ FULL SCAN ] id="<<id<<" matches="<<matches<<" points="<<cells.size());
+  }
+}
+
 bool LIVMapper::checkLocalizationQuality(bool visual, bool has_lidar_points)
 {
   if(!localization_) return true;
   sa_localization::Quality quality;
   if (has_lidar_points) {
     quality=getTrackingQuality(visual);
+    if(localization_config_.full_scan_quality_en) {
+      if(visual && !lio_only_event_) completeScanQuality(quality);
+      else if((slam_mode_==ONLY_LIO || lio_only_event_) && !combined_tail_ && !lidar_pushed && full_lio_scan_ns_)
+        quality.scans.push_back({full_lio_scan_ns_,
+                                 quality.points,quality.matches,quality.raw_rms});
+      full_lio_scan_ns_=0;
+      combined_tail_=false;
+    }
   } else {
     quality.stamp=measurementStamp().toSec();
     quality.solved=false;

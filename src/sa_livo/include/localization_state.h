@@ -29,5 +29,25 @@ inline StatesGroup makeRecoveredState(const sa_localization::Recovery& recovery,
   block(StateIndex::GyroBias,config.reset_gyro_bias_std);
   block(StateIndex::AccBias,config.reset_acc_bias_std);
   block(StateIndex::Gravity,config.reset_gravity_std);
+  if(config.multi_hypothesis_en) {
+    // Registration increments rotate around the LiDAR centre in map axes.
+    // Convert to the filter's attitude convention, including d(R * lever).
+    auto minusSkew=[](const Eigen::Vector3d& p) {
+      Eigen::Matrix3d m;
+      m<<0,p.z(),-p.y(),-p.z(),0,p.x(),p.y(),-p.x(),0;
+      return m;
+    };
+    Eigen::Matrix<double,DIM_STATE,6> J=Eigen::Matrix<double,DIM_STATE,6>::Zero();
+    J.block<3,3>(StateIndex::Rotation,0).setIdentity();
+    if(!g_right_invariant_en)J.block<3,3>(StateIndex::Rotation,0)=pose.linear().transpose();
+    J.block<3,3>(StateIndex::Position,0)=minusSkew(pose.translation()-recovery.match.T_map_lidar.translation());
+    J.block<3,3>(StateIndex::Position,3).setIdentity();
+    if(recovery.moving) {
+      J.block<3,3>(StateIndex::Velocity,0)=minusSkew(state.vel_end);
+      state.cov.block<3,3>(StateIndex::Velocity,StateIndex::Velocity).diagonal().array()+=recovery.velocity_variance;
+    }
+    state.cov.noalias()+=J*recovery.match.covariance*J.transpose();
+    state.cov=.5*(state.cov+state.cov.transpose()).eval();
+  }
   return state;
 }

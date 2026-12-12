@@ -14,6 +14,12 @@
   <arg name="use_sim_time" default="false" />
   <param name="use_sim_time" value="$(arg use_sim_time)" />
   <node pkg="sa_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true">
+    <rosparam>
+      loop_closure: {multi_source_en: false, btc_enabled: true}
+      saif: {observability_en: false, observability_tau: 1.0}
+      sa_vio: {local_quality_en: false}
+      evaluation: {record_observations: false}
+    </rosparam>
     <rosparam command="load" file="$(find sa_livo)/config/btc_loop.yaml" />
     <rosparam command="load" file="$(arg params_file)" />
     <rosparam command="load" file="$(arg camera_params_file)" />

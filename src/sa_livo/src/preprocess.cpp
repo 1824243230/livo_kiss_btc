@@ -14,6 +14,7 @@ d4ad051 (2025-04-09).
 */
 
 #include "preprocess.h"
+#include "localization.h"
 
 #define RETURN0 0x00
 #define RETURN0AND1 0x10
@@ -62,8 +63,10 @@ void Preprocess::process(const livox_ros_driver2::CustomMsg::ConstPtr &msg, Poin
   *pcl_out = pl_surf;
 }
 
-void Preprocess::process(const sensor_msgs::PointCloud2::ConstPtr &msg, PointCloudXYZI::Ptr &pcl_out)
+void Preprocess::process(const sensor_msgs::PointCloud2::ConstPtr &msg, PointCloudXYZI::Ptr &pcl_out,
+                         std::vector<sa_localization::IndependentEcho>* independent)
 {
+  if(independent) independent->clear();
   switch (lidar_type)
   {
   case OUST64:
@@ -71,7 +74,7 @@ void Preprocess::process(const sensor_msgs::PointCloud2::ConstPtr &msg, PointClo
     break;
 
   case VELO16:
-    velodyne_handler(msg);
+    velodyne_handler(msg,independent);
     break;
 
   case L515:
@@ -342,7 +345,8 @@ void Preprocess::oust64_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
 
 #define MAX_LINE_NUM 64
 
-void Preprocess::velodyne_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
+void Preprocess::velodyne_handler(const sensor_msgs::PointCloud2::ConstPtr &msg,
+                                   std::vector<sa_localization::IndependentEcho>* independent)
 {
   if (N_SCANS < 1 || N_SCANS > MAX_LINE_NUM || point_filter_num < 1 || SCAN_RATE < 1)
     throw std::invalid_argument("Invalid Velodyne scan/filter configuration");
@@ -502,6 +506,18 @@ void Preprocess::velodyne_handler(const sensor_msgs::PointCloud2::ConstPtr &msg)
         time_last[layer] = added_pt.curvature;
       }
 
+      // Original packet order defines the two disjoint supports. Do not
+      // synthesize timestamps from azimuth for independent witnesses.
+      if(independent && given_offset_time && i%point_filter_num!=0 &&
+         std::isfinite(p.intensity) && r2>blind_sqr && r2<max_range*max_range &&
+         p.time*velodyne_time_scale<1000.) {
+        sa_localization::IndependentEcho sample;
+        sample.scan_id=msg->header.stamp.toNSec();
+        sample.index=i;
+        sample.stamp=msg->header.stamp.toSec()+double(p.time)*velodyne_time_scale/1000.;
+        sample.point=Eigen::Vector3d(p.x,p.y,p.z);
+        independent->push_back(sample);
+      }
       // if(i==(plsize-1))  printf("index: %d layer: %d, yaw: %lf, offset-time:
       // %lf, condition: %d\n", i, layer, yaw_angle, added_pt.curvature,
       // prints);

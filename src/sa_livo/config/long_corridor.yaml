@@ -1,9 +1,10 @@
-# ROS1 SA-LIVO equivalent of the supplied Super-LIO M2DGR configuration.
+# Hawkins VLP-16 and rectified MEI streams produced by the dataset preparation tools.
 # Sensor calibration supplied by the user; original values are retained below.
 common:
-  lid_topic: /livox/avia/lidar
-  imu_topic: /livox/avia/imu
-  img_topic: /camera/color/image_raw/compressed
+  lid_topic: /velodyne_points
+  imu_topic: /imu/data
+  img_topic: /camera_1/image_rect
+  img_compressed_en: false
   img_en: 1
   lidar_en: 1
   direct_bag_path: ""
@@ -142,5 +143,9 @@ pcd_save:
   interval: 500
 evaluation:
   enabled: true
+loop_closure:
+  proximity_radius_m: 1.0
 localization:
   enabled: false
+  gravity_search: true
+  continue_after_motion: true

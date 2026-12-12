@@ -92,6 +92,8 @@ typedef struct VoxelMapConfig
   bool saif_sigma_min_adaptive_ = false; // σmin ← max(σmin, sqrt(λ_p10))
   double saif_sigma_min_lambda_max_ = 0.0; // >0: σmin ← max(σmin, scale·√λmax)
   bool saif_relative_prior_gate_en_ = false; // gate = min(√(λ_meas/λ_prior),1)
+  bool observability_en_ = false;
+  double observability_tau_ = 1.;
   double epsilon_min_adaptive_ = 0.0;    // >0: εmin_voxel = εmin·clamp(n/50,0.5,10)
   double eps_pose_inflate_ = 0.01;   // εP post-convergence covariance inflation
   double conv_phi_deg_ = 0.01;       // ϵϕ convergence threshold (deg)
@@ -211,7 +213,8 @@ struct DS_POINT
   int count = 0;
 };
 
-void calcBodyCov(const Eigen::Vector3d &pb, const float range_inc, const float degree_inc, Eigen::Matrix3d &cov);
+void calcBodyCov(const Eigen::Vector3d &pb, float range_inc, float degree_inc, Eigen::Matrix3d &cov,
+                 double near_extra_m=0., double near_scale_m=1.);
 
 class VoxelOctoTree
 {
@@ -375,6 +378,12 @@ public:
   // True when the last update was under the soft degeneracy guard. The mapper
   // uses this to keep a suspect pose from contaminating the voxel map.
   bool map_update_blocked_ = false;
+  std::string rejection_reason_;
+  void rejectEstimate(const std::string& reason) {
+    map_update_blocked_ = true;
+    last_update_succeeded_ = false;
+    rejection_reason_ = reason;
+  }
   bool fixed_map_ = false;
   std::string world_frame_ = "camera_init";
   void loadPriorMap(const std::vector<V3D>& points, double sigma);

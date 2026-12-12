@@ -1,3 +1,4 @@
+#include "offline_contract.h"
 #include "localization_fixture.h"
 #include "loop_closure.h"
 #include <btc.h>
@@ -528,6 +529,49 @@ void positive() {
   const auto rows=csv(out/"submaps.csv");REQUIRE(rows.size()==4);
   REQUIRE(std::abs(std::stod(rows.back()[5]))<std::abs(std::stod(rows.back()[2])));
 }
+void proximity_proposals_require_revisit_evidence() {
+  ros::NodeHandle node("~/proximity");
+  node.setParam("loop_closure/enabled",true);
+  node.setParam("loop_closure/btc_config",std::string(ROOT_DIR)+"../btc_descriptor/config/config_indoor.yaml");
+  // Request a proposal even if the descriptor path has no eligible triangle set.
+  node.setParam("loop_closure/min_triangles",100000);
+  auto run=[&](const std::string& name,double radius,double first_revisit,double drift,bool planar) {
+    auto out=fixture::output(name);
+    node.setParam("loop_closure/proximity_radius_m",radius);
+    auto cfg=loadLoopConfig(node,out.string(),true);
+    auto target=scene(planar?"plane":"observable");
+    const auto query=Cloud::Ptr(new Cloud);
+    Pose turn=translated(.25);
+    turn.linear()=Eigen::AngleAxisd(M_PI,Eigen::Vector3d::UnitZ()).toRotationMatrix();
+    for(auto p:*target) {
+      p.getVector3fMap()=(turn.inverse()*p.getVector3fMap().cast<double>()).cast<float>();
+      query->push_back(p);
+    }
+    LoopClosureBackend worker(cfg,node);
+    for(double stamp:{1.,first_revisit,first_revisit+2.}) for(double offset:{0.,1.}) {
+      FrontendSnapshot s;
+      s.stamp=stamp+offset;
+      s.cloud=stamp==1.?target:query;
+      if(stamp!=1.) s.pose=translated(drift)*turn;
+      worker.submit(s);
+    }
+    worker.finish();
+    return out;
+  };
+  const auto detected=run("proximity_return",1.,40.,.10,false);
+  REQUIRE(loopCount(detected)==2);
+  for(const auto& edge:csv(detected/"graph_edges.csv")) if(edge[2]=="1") {
+    REQUIRE(edge[0]=="0");
+    // The measurement must come from the two clouds, not the biased seed.
+    REQUIRE(std::abs(std::stod(edge[3])-.25)<.035);
+    REQUIRE(std::abs(std::stod(edge[8]))>.99);
+  }
+  REQUIRE(loopCount(run("proximity_disabled",0.,40.,.10,false))==0);
+  REQUIRE(loopCount(run("proximity_distant",.2,40.,.10,false))==0);
+  REQUIRE(loopCount(run("proximity_recent",1.,4.,.10,false))==0);
+  REQUIRE(loopCount(run("proximity_unobservable",1.,40.,.10,true))==0);
+  REQUIRE(loopCount(run("proximity_excessive_shift",1.,40.,.35,false))==0);
+}
 LoopConfig realtimeConfig(const std::string& name) {
   LoopConfig cfg;
   cfg.enabled=true;
@@ -672,6 +716,163 @@ void rollbackBackend() {
   REQUIRE(rejected);
   for(const auto& row:csv(numerical/"submaps.csv"))for(int k=0;k<3;++k) REQUIRE(std::stod(row[2+k])==std::stod(row[5+k]));
 }
+void RespectFrameAdmission() {
+  auto cfg=realtimeConfig("respect_frame_admission");
+  cfg.offline=true;
+  cfg.proximity_radius_m=3.;
+  cfg.exclusion_seconds=.5;
+  const std::filesystem::path out(cfg.output_dir);
+  ros::NodeHandle node;
+  {
+    LoopClosureBackend backend(cfg,node);
+    for(int i=0;i<6;++i) {
+      FrontendSnapshot s;
+      s.stamp=1.+i;
+      s.header_ns=uint64_t(i+1)*1000000000ULL;
+      s.admitted=(i==0 || i==5);
+      Cloud::Ptr cloud(new Cloud);
+      pcl::PointXYZI p{};
+      p.x=i+1; p.intensity=i+1;
+      cloud->push_back(p);
+      s.cloud=cloud;
+      backend.submit(s);
+    }
+    backend.finish();
+  }
+  REQUIRE(csv(out/"submaps.csv").size()==3);
+  for(int i:{0,2}) {
+    Cloud points;
+    REQUIRE(pcl::io::loadPCDFile((out/"submaps"/(std::to_string(i)+".pcd")).string(),points)==0);
+    REQUIRE(points.size()==1 && points.front().x==(i==0?1.:6.));
+  }
+  std::ifstream empty(out/"submaps/1.pcd");
+  std::string contents((std::istreambuf_iterator<char>(empty)),{});
+  REQUIRE(contents.find("POINTS 0")!=std::string::npos);
+  bool reason=false;
+  for(const auto& row:csv(out/"loops.csv")) {
+    if(row.at(0)=="1") {
+      REQUIRE(row.at(1)=="-1" && row.back()=="no_admitted_points");
+      reason=true;
+    }
+    REQUIRE(row.at(1)!="1");
+  }
+  REQUIRE(reason);
+  std::ifstream file(out/"backend_summary.json");
+  std::string summary;
+  std::getline(file,summary);
+  REQUIRE(summary.find("\"frames\":6")!=std::string::npos);
+  REQUIRE(summary.find("\"withheld_frames\":4")!=std::string::npos);
+  REQUIRE(summary.find("\"skipped_frames\":0")!=std::string::npos);
+}
+void MergeProposalsRetainProvenance() {
+  ros::NodeHandle node("~/loop_sources");
+  const auto defaults=loadLoopConfig(node,"",true);
+  REQUIRE(defaults.btc_enabled && !defaults.multi_source_en);
+  node.setParam("loop_closure/enabled",true);
+  node.setParam("loop_closure/btc_config",std::string(ROOT_DIR)+"../btc_descriptor/config/config_indoor.yaml");
+  const auto rich=scene("btc_observable");
+  auto run=[&](const std::string& name,bool btc,double radius,bool multi,
+               const Cloud::Ptr& points,int returns=2,double shift=0.) {
+    auto dir=fixture::output(name);
+    node.setParam("loop_closure/btc_enabled",btc);
+    node.setParam("loop_closure/proximity_radius_m",radius);
+    node.setParam("loop_closure/multi_source_en",multi);
+    auto cfg=loadLoopConfig(node,dir.string(),true);
+    cfg.voxel=.1;
+    LoopClosureBackend worker(cfg,node);
+    for(int i=0;i<=returns;++i) for(double t:{0.,1.}) {
+      FrontendSnapshot frame;
+      frame.stamp=(i?38.+2*i:1.)+t;
+      frame.pose=translated(i?shift:0.);
+      frame.cloud=points;
+      frame.scan_ids={int64_t(frame.stamp*100)};
+      worker.submit(frame);
+    }
+    worker.finish();
+    return dir;
+  };
+  auto merged=run("merged_sources",true,1.,true,rich);
+  REQUIRE(loopCount(merged)==2);
+  int accepted=0;
+  for(const auto& row:csv(merged/"loops.csv")) if(row.at(9)=="1") {
+    ++accepted;
+    REQUIRE(row.at(1)=="0" && row.at(10)=="1" && row.at(11)=="1" && row.at(12)=="1");
+    REQUIRE(row.at(14)=="1" && std::stoi(row.at(15))>0 && std::stoi(row.at(16))>0 && row.at(17)=="1");
+  }
+  REQUIRE(accepted==2);
+  const auto information=csv(merged/"loop_information.csv");
+  REQUIRE(information.size()==2);
+  for(const auto& row:information) {
+    REQUIRE(std::stoi(row.at(2))==4 && std::stoi(row.at(3))>1);
+    REQUIRE(std::abs(std::stod(row.at(4))-1200.)<1e-6);
+    REQUIRE(std::stod(row.at(5))>std::stod(row.at(6)) && std::stod(row.at(6))>0.);
+  }
+  auto nearby=run("only_nearby",false,1.,false,rich);
+  REQUIRE(loopCount(nearby)==2);
+  for(const auto& row:csv(nearby/"loops.csv")) {
+    REQUIRE(row.at(10)=="0" && row.at(12)=="0" && row.at(13)=="0" && std::stoi(row.at(4))==0);
+    if(row.at(9)=="1") REQUIRE(row.at(11)=="1" && row.at(14)=="1");
+  }
+  REQUIRE(loopCount(run("all_sources_off",false,0.,false,rich))==0);
+  auto spatial=run("only_3d",false,0.,true,rich);
+  REQUIRE(loopCount(spatial)==2);
+  for(const auto& row:csv(spatial/"loops.csv")) if(row.at(9)=="1")
+    REQUIRE(row.at(10)=="0" && row.at(11)=="0" && row.at(12)=="1");
+  auto unconfirmed=run("multi_pending",true,1.,true,rich,1);
+  REQUIRE(loopCount(unconfirmed)==0 && csv(unconfirmed/"loops.csv").back().back()=="pending_consistency");
+  auto repeated=run("multi_alias",true,1.,true,rich,2,30.);
+  REQUIRE(loopCount(repeated)==0);
+  bool rejected=false;
+  for(const auto& row:csv(repeated/"loops.csv")) rejected|=row.back()=="odometry_innovation";
+  REQUIRE(rejected);
+  // Three orthogonal planes constrain all six directions, but fit in a single support block.
+  Cloud::Ptr small(new Cloud);
+  for(int axis=0;axis<3;++axis) for(int i=0;i<14;++i) for(int j=0;j<14;++j) {
+    pcl::PointXYZI p{};
+    p.getVector3fMap().setConstant(.25f);
+    p.getVector3fMap()[(axis+1)%3]+=.11f*i;
+    p.getVector3fMap()[(axis+2)%3]+=.11f*j;
+    small->push_back(p);
+  }
+  REQUIRE(loopCount(run("single_block_original",false,1.,false,small))==2);
+  auto disjoint=run("single_block_extended",false,1.,true,small);
+  REQUIRE(loopCount(disjoint)==0);
+  REQUIRE(csv(disjoint/"loops.csv").back().back()=="missing_disjoint_support");
+  auto original=run("legacy_sources",true,1.,false,rich);
+  auto btc_only=run("legacy_btc",true,0.,false,rich);
+  REQUIRE(loopCount(original)==2 && csv(original/"graph_edges.csv")==csv(btc_only/"graph_edges.csv"));
+}
+
+void BoundSharedLoopInformation() {
+  std::vector<GraphNode> nodes(8);
+  std::vector<GraphEdge> edges(4);
+  std::vector<LoopSupport> evidence(4);
+  for(int i=0;i<4;++i) {
+    auto& e=edges[i];
+    e.loop=true;e.a=2*i;e.b=e.a+1;
+    e.information=Matrix6::Identity()*120.;
+    e.information(5,5)=2.;
+    evidence[i].cells.push_back({i,0,0});
+    evidence[i].scan_ids={100+i};
+  }
+  // A and B share a scan, B and C share only space. D is independent.
+  evidence[1].scan_ids.push_back(100);
+  evidence[2].cells=evidence[1].cells;
+  auto weighted=limitLoopInformation(edges,nodes,evidence,2.,90.);
+  REQUIRE(weighted.size()==4 && weighted[3].isApprox(edges[3].information));
+  Matrix6 common=Matrix6::Zero();
+  Matrix6 jac=Matrix6::Identity();
+  jac.topLeftCorner<3,3>()*=.5;
+  for(int i=0;i<3;++i) common+=jac.transpose()*weighted[i]*jac;
+  REQUIRE(common.allFinite());
+  REQUIRE(common.diagonal().maxCoeff()<=90.+1e-8);
+  REQUIRE(std::abs(common(5,5)-6.)<1e-8 && common(4,4)>common(5,5));
+  evidence[0].cells.clear();
+  bool refused=false;
+  try {limitLoopInformation(edges,nodes,evidence,2.,90.);}
+  catch(const std::invalid_argument&) {refused=true;}
+  REQUIRE(refused);
+}
 void checkers() {
   const auto initial=graphFixture();REQUIRE(!improves(initial,initial));
   auto worse=initial;worse.nodes.back().optimized=translated(3.);REQUIRE(!improves(initial,worse));
@@ -686,6 +887,19 @@ void checkers() {
 int main(int argc,char** argv) {
   ros::init(argc,argv,"loop_pipeline_test",ros::init_options::AnonymousName);
   return test_support::run(argc,argv,{
+    {"ReplayImuConvention",offline_test::ReplayImuConvention},
+    {"RejectInvalidImuOrigin",offline_test::RejectInvalidImuOrigin},
+    {"FrozenAssociations",offline_test::FrozenAssociations},
+    {"CoupledNullMode",offline_test::CoupledNullMode},
+    {"ReleaseSupportedMotion",offline_test::ReleaseSupportedMotion},
+    {"CrossWindowSupport",offline_test::CrossWindowSupport},
+    {"GeometrySafeBacktracking",offline_test::GeometrySafeBacktracking},
+    {"IndependentNormals",offline_test::IndependentNormals},
+    {"TrustedNormals",offline_test::TrustedNormals},
+    {"UniqueObservationSupport",offline_test::UniqueObservationSupport},
+    {"RejectBrokenIntervals",offline_test::RejectBrokenIntervals},
+    {"NoLoopJointRecovery",offline_test::NoLoopJointRecovery},
+    {"PreserveTurnsAndNullspace",offline_test::PreserveTurnsAndNullspace},
     {"btc_bucket_matches_oracle",btc_bucket_matches_oracle},
     {"btc_local_support_before_budget",btc_local_support_before_budget},
     {"btc_half_open_voxels_and_retry",btc_half_open_voxels_and_retry},
@@ -698,10 +912,14 @@ int main(int argc,char** argv) {
     {"GeometryDirectionAndDegeneracy",geometry}, {"RealPgoCommitAndRollback",pgo},
     {"RawStateAndCorrectedOutput",rawAndCorrected}, {"TemporalExclusionAndConsistency",temporal},
     {"ObservableCorrectLoop",positive}, {"RepeatedRoomsFalseLoop",repeatedRooms},
+    {"proximity_proposals_require_revisit_evidence",proximity_proposals_require_revisit_evidence},
     {"realtime_submap_queue_preserves_all_frames",realtime_submap_queue_preserves_all_frames},
     {"realtime_submap_queue_propagates_failure",realtime_submap_queue_propagates_failure},
     {"partial_cloud_is_excluded_by_both_sources",partial_cloud_is_excluded_by_both_sources},
     {"SparseObservableLoop",sparsePositive},
-    {"BackendOptimizationFailureRollback",rollbackBackend}, {"LoopCheckersDetectWrongResults",checkers}
+    {"BackendOptimizationFailureRollback",rollbackBackend}, {"RespectFrameAdmission",RespectFrameAdmission},
+    {"MergeProposalsRetainProvenance",MergeProposalsRetainProvenance},
+    {"BoundSharedLoopInformation",BoundSharedLoopInformation},
+    {"LoopCheckersDetectWrongResults",checkers}
   });
 }

@@ -1,0 +1,2284 @@
+--- a/src/sa_livo/CMakeLists.txt
++++ b/src/sa_livo/CMakeLists.txt
+@@ -72,8 +72,8 @@
+ add_library(imu_proc src/IMU_Processing.cpp)
+ add_library(sa_vio src/sa_vio.cpp)
+ add_library(localization src/map_evidence.cpp src/hypothesis_manager.cpp src/localization_map.cpp src/localization_manager.cpp src/kiss_relocalizer.cpp src/gravity_search.cpp)
+-target_link_libraries(localization PUBLIC Eigen3::Eigen ${PCL_LIBRARIES} Threads::Threads
+-  PRIVATE OpenSSL::Crypto opencv_features2d opencv_calib3d opencv_core opencv_imgproc OpenMP::OpenMP_CXX kiss_matcher::kiss_matcher_core small_gicp::small_gicp yaml-cpp TBB::tbb)
++target_link_libraries(localization PUBLIC Eigen3::Eigen ${PCL_LIBRARIES} Threads::Threads opencv_core
++  PRIVATE OpenSSL::Crypto opencv_features2d opencv_calib3d opencv_imgproc OpenMP::OpenMP_CXX kiss_matcher::kiss_matcher_core small_gicp::small_gicp yaml-cpp TBB::tbb)
+ set_target_properties(localization PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+ add_library(loop_geometry src/loop_geometry.cpp src/loop_registration.cpp src/loop_weight.cpp)
+ target_link_libraries(loop_geometry PUBLIC Eigen3::Eigen Ceres::ceres ${PCL_LIBRARIES})
+@@ -123,7 +123,7 @@
+   ${catkin_LIBRARIES} ${OpenCV_LIBRARIES} OpenSSL::Crypto yaml-cpp Ceres::ceres localization)
+ add_executable(offline_mapping tools/offline_mapping.cpp)
+ add_executable(build_map_index tools/build_map_index.cpp)
+-target_link_libraries(build_map_index PRIVATE offline_mapping_core localization opencv_features2d yaml-cpp)
++target_link_libraries(build_map_index PRIVATE offline_mapping_core localization opencv_features2d opencv_imgproc yaml-cpp)
+ set_target_properties(build_map_index PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+ target_link_libraries(offline_mapping PRIVATE offline_mapping_core yaml-cpp)
+ set_target_properties(offline_mapping offline_mapping_core PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+@@ -214,7 +214,7 @@
+   add_test(NAME loop_map_export_test COMMAND loop_map_export_test)
+   set_tests_properties(loop_map_export_test PROPERTIES LABELS "localization_unit" TIMEOUT 30)
+   add_executable(relocalization_pipeline_test tests/relocalization_pipeline_test.cpp)
+-  target_link_libraries(relocalization_pipeline_test PRIVATE laser_mapping opencv_features2d)
++  target_link_libraries(relocalization_pipeline_test PRIVATE laser_mapping opencv_features2d opencv_imgproc)
+   target_compile_definitions(relocalization_pipeline_test PRIVATE TEST_FIXTURE_DIR="${LOCALIZATION_FIXTURES}")
+   add_dependencies(relocalization_pipeline_test localization_test_fixtures)
+   add_test(NAME relocalization_pipeline_test COMMAND ${PYTHON_EXECUTABLE}
+--- a/src/sa_livo/include/localization.h
++++ b/src/sa_livo/include/localization.h
+@@ -413,7 +413,14 @@
+   void logEvent(const char* event,const std::string& reason,double stamp,uint64_t scan_id,
+                 const Verification* task=nullptr,const MatchResult* result=nullptr) const;
+   void retainImages(const Packet&,const Eigen::Isometry3d&);
+-  bool integrateScan(Packet&, Eigen::Isometry3d& prediction);
++  struct GravityInterval {
++    double stamp=0.;
++    Eigen::Vector3d imu_position=Eigen::Vector3d::Zero();
++    Eigen::Vector3d delta_v=Eigen::Vector3d::Zero(),delta_p=Eigen::Vector3d::Zero();
++  };
++  std::deque<GravityInterval> gravity_window_;
++  void fitQueryGravity();
++  bool integrateScan(Packet&, Eigen::Isometry3d& prediction, GravityInterval* interval=nullptr);
+   LocalMotion motion_;
+   Eigen::Vector3d previous_velocity_=Eigen::Vector3d::Zero();
+   double previous_interval_=0.;
+--- a/src/sa_livo/include/map_evidence.h
++++ b/src/sa_livo/include/map_evidence.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #pragma once
+ #include "localization.h"
++#include <opencv2/core/mat.hpp>
+ #include <map>
+ #include <set>
+ #include <unordered_map>
+@@ -11,6 +12,11 @@
+   using Vec = Eigen::Vector3d;
+   using Id = std::pair<uint64_t,uint64_t>;
+   std::vector<VisualLandmark> landmarks;
++  // The v2 mask is learned only from admitted outbound cameras. A v1
++  // bundle has no mask and keeps its original retrieval path.
++  cv::Mat visual_mask;
++  bool touchesSurface(const Vec& point) const;
++  std::vector<VisualLandmark> retrieve(const cv::Mat& descriptors) const;
+   void addView(uint64_t image,uint64_t landmark,const VisualLandmark& view);
+   void addRay(const Vec& origin,const Vec& endpoint,uint64_t scan=0,uint64_t index=0);
+   RayVote probe(const Vec& origin,const Vec& endpoint,double tolerance,
+@@ -21,10 +27,12 @@
+   const auto& observations() const {return observations_;}
+   size_t size() const {return rays_.size();}
+ private:
+-  struct Ray {Eigen::Vector3f origin,endpoint;Id source;};
++  void indexViews();
++  std::unordered_map<uint32_t,std::vector<uint32_t>> words_;
++  struct Ray {Eigen::Vector3f origin,endpoint;Id source;uint32_t next_near=0;};
+   struct Cell {
+     // 1-based representative rays. Distinct observations are saturated at two.
+-    uint32_t hit=0,free=0;
++    uint32_t hit=0,free=0,near_hit=0;
+     bool solid=false,empty=false;
+   };
+   std::vector<Ray> rays_;
+--- a/src/sa_livo/include/ncd_search_trace.h
++++ b/src/sa_livo/include/ncd_search_trace.h
+@@ -43,6 +43,9 @@
+   size_t max_direction_trials=4096;
+   size_t min_masked_points=0;
+   RefinementStats* refinement_stats=nullptr;
++  // Optional negative mean specific force, expressed in query axes. It can
++  // nominate places, never veto an independent 3D match or initialize tilt.
++  Eigen::Vector3d proposal_axis=Eigen::Vector3d::Zero();
+   std::vector<Eigen::Vector3d> ranked_places;
+   std::function<double()> seconds;
+ };
+--- a/src/sa_livo/include/offline_mapping.h
++++ b/src/sa_livo/include/offline_mapping.h
+@@ -131,6 +131,8 @@
+   Vec3 center, normal;
+   std::vector<Source> support;
+   double radius=0;
++  // Largest tangent-axis normal variance (rad²) and finite patch extent (m).
++  double normal_variance=0,extent=0;
+ };
+ struct Plane {
+   Vec3 origin, normal;
+@@ -171,6 +173,8 @@
+ struct Report {
+   size_t loops=0,inertial=0,plane=0,vision=0,conflicts=0;
+   size_t normal=0;
++  size_t normal_groups=0,normal_correlated=0,normal_max_group=0;
++  double normal_effective=0;
+   std::string initial_bias_sha256,association_sha256,plane_sha256,vision_sha256;
+   std::vector<JointWindow> windows;
+   std::map<Time,std::vector<bool>> laser_support;
+--- /dev/null
++++ b/src/sa_livo/include/verified_visual.h
+@@ -0,0 +1,91 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++#include <Eigen/Geometry>
++#include <opencv2/features2d.hpp>
++#include <opencv2/imgproc.hpp>
++
++namespace sa_localization::visual {
++using Vec = Eigen::Vector3d;
++
++// Coordinates of each actual ORB observation, in the rectified camera.
++struct Camera {
++  Eigen::Isometry3d world_camera;
++  Eigen::Vector2d focal, principal;
++
++  Vec ray(const cv::Point2f& uv) const {
++    const auto xy=(Eigen::Vector2d(uv.x,uv.y)-principal).cwiseQuotient(focal).eval();
++    return world_camera.linear()*Vec(xy.x(),xy.y(),1.).normalized();
++  }
++  bool observes(const cv::Point2f& uv,const Vec& point) const {
++    const Vec q=world_camera.inverse()*point;
++    if(!(q.z()>=.6 && q.z()<30.))return false;
++    auto projected=(principal+focal.cwiseProduct(q.head<2>())/q.z()).eval();
++    return (projected-Eigen::Vector2d(uv.x,uv.y)).squaredNorm()<=4.;
++  }
++};
++
++inline bool triangulate(const Camera& a,const cv::Point2f& pa,
++                        const Camera& b,const cv::Point2f& pb,Vec& result) {
++  const Vec offset=b.world_camera.translation()-a.world_camera.translation();
++  if(offset.squaredNorm()<.01)return false;
++  const Vec u=a.ray(pa),v=b.ray(pb);
++  const double cosine=u.dot(v),sine2=1.-cosine*cosine;
++  // Near parallel rays make the solved range dominated by pixel noise.
++  if(!(sine2>=.02*.02))return false;
++  const double first=(offset.dot(u)-cosine*offset.dot(v))/sine2;
++  const double second=(cosine*offset.dot(u)-offset.dot(v))/sine2;
++  if(!(first>0 && second>0))return false;
++  const Vec x=a.world_camera.translation()+.5*(first*u+offset+second*v);
++  if(!a.observes(pa,x) || !b.observes(pb,x))return false;
++  result=x;
++  return true;
++}
++
++// The nearest usable frame may still have too little parallax. Try two
++// older distinct baselines, bounding descriptor work even on a slow turn.
++template<class Views,class Center,class Visit>
++void visitBaselines(Views& previous,const Vec& center,Center position,Visit visit) {
++  int tried=0;
++  Vec last=center;
++  for(auto it=previous.rbegin();it!=previous.rend() && tried<3;++it) {
++    const Vec origin=position(*it);
++    if((origin-center).norm()<.10 || (origin-last).norm()<.10)continue;
++    visit(*it);
++    last=origin;
++    ++tried;
++  }
++}
++
++// Camera-rigid texture stays at the same pixels across distant viewpoints.
++// Count each selected image once, regardless of ORB pyramid duplicates.
++class OcclusionMask {
++ public:
++  explicit OcclusionMask(const cv::Mat& valid)
++      : valid_(valid.clone()),hits_(cv::Mat::zeros(valid.size(),CV_8UC1)) {}
++  bool sample(const Vec& center) {
++    if(centers_.size()>=24 || !center.allFinite())return false;
++    for(const auto& c:centers_) if((center-c).squaredNorm()<1.5*1.5)return false;
++    centers_.push_back(center);
++    return true;
++  }
++  void record(const std::vector<cv::KeyPoint>& points) {
++    cv::Mat occupied=cv::Mat::zeros(hits_.size(),CV_8UC1);
++    for(const auto& k:points)cv::circle(occupied,k.pt,2,cv::Scalar(1),-1);
++    hits_+=occupied;
++  }
++  cv::Mat mask() const {
++    if(centers_.size()<8)return valid_.clone();
++    cv::Mat fixed=hits_>=double(centers_.size())/2.;
++    // Suppress the half-patch neighbourhood too. Never expose a pixel
++    // excluded by calibration or remove more than 25% of the valid field.
++    cv::dilate(fixed,fixed,cv::Mat(),{-1,-1},16);
++    cv::Mat out=valid_.clone();
++    out.setTo(0,fixed);
++    if(cv::countNonZero(out)*4<3*cv::countNonZero(valid_))return valid_.clone();
++    return out;
++  }
++ private:
++  cv::Mat valid_,hits_;
++  std::vector<Vec> centers_;
++};
++} // namespace sa_localization::visual
+--- a/src/sa_livo/src/gravity_search.cpp
++++ b/src/sa_livo/src/gravity_search.cpp
+@@ -24,6 +24,7 @@
+ struct Peak {
+   double score, yaw;
+   XY xy;
++  bool regional=false;
+ };
+ 
+ struct Column {
+@@ -39,8 +40,17 @@
+   int width,height;
+   std::vector<Column> walls;
+   cv::Mat1f low;
+-  Projection(const LevelCloud& pts,double resolution,XY start,int w,int h,bool query)
++  // The optional directional search counts each projected cell at most once.
++  // Keep heights from horizontal patches separate from sampled wall edges.
++  cv::Mat1i wall_index;
++  cv::Mat1f horizontal;
++  std::vector<cv::Point> horizontal_cells;
++  Projection(const LevelCloud& pts,double resolution,XY start,int w,int h,bool query,bool directional)
+       :step(resolution),origin(start),width(w),height(h),low(h,w,std::numeric_limits<float>::infinity()) {
++    if(directional) {
++      wall_index=cv::Mat1i(h,w,-1);
++      horizontal=cv::Mat1f(h,w,std::numeric_limits<float>::infinity());
++    }
+     Cloud::Ptr cloud(new Cloud);
+     cloud->reserve(pts.size());
+     for (const auto& p:pts) {
+@@ -57,7 +67,7 @@
+     XY mean=XY::Zero();
+     for (size_t i=0;i<pts.size();++i) {
+       const auto cell=pixel(pts[i].head<2>());
+-      if (used(cell) || tree.nearestKSearch((*cloud)[i],12,indices,distances)!=12) continue;
++      if ((!directional && used(cell)) || tree.nearestKSearch((*cloud)[i],12,indices,distances)!=12) continue;
+       Vec center=Vec::Zero();
+       for (int j:indices) center+=pts[j];
+       center/=indices.size();
+@@ -70,9 +80,14 @@
+       if (eig.info()!=Eigen::Success || eig.eigenvalues()[1]<.01 ||
+           eig.eigenvalues()[0]>.25*eig.eigenvalues()[1]) continue;
+       Vec normal=eig.eigenvectors().col(0);
+-      if (std::abs(normal.z())>.45) continue;
++      if(directional && std::abs(normal.z())>.93) {
++        if(!std::isfinite(horizontal(cell))) horizontal_cells.push_back(cell);
++        horizontal(cell)=std::min(horizontal(cell),float(pts[i].z()));
++      }
++      if (used(cell) || std::abs(normal.z())>.45) continue;
+       used(cell)=1;
+       XY point=pts[i].head<2>();
++      if(directional)wall_index(cell)=int(walls.size());
+       walls.push_back({point,normal.head<2>().normalized()});
+       mean+=point;
+       moment.noalias()+=point*point.transpose();
+@@ -92,10 +107,44 @@
+   cv::Point pixel(const XY& p) const {
+     return {cvRound((p.x()-origin.x())/step),cvRound((p.y()-origin.y())/step)};
+   }
++  const Column* nearestWall(const XY& estimate,const XY& normal) const {
++    double best=4*step*step;
++    const Column* result=nullptr;
++    auto consider=[&](const Column& c) {
++      const double d=(c.point-estimate).squaredNorm();
++      if(d<best && std::abs(normal.dot(c.normal))>.93) {best=d;result=&c;}
++    };
++    if(wall_index.empty()) {
++      for(const auto& c:walls)consider(c);
++    } else {
++      const auto p=pixel(estimate);
++      for(int y=std::max(0,p.y-2);y<=std::min(height-1,p.y+2);++y)
++        for(int x=std::max(0,p.x-2);x<=std::min(width-1,p.x+2);++x)
++          if(wall_index(y,x)>=0)consider(walls[wall_index(y,x)]);
++    }
++    return result;
++  }
+ };
+ 
+-std::vector<Peak> correlate(const Projection& q,const Projection& m, int threads,
++// A raw Hough peak can be inflated by many target cells around one observed
++// corner. Score the fraction of independently supported query columns too.
++// This is a second route to a KISS seed, never an acceptance criterion.
++double wallCoverage(const Projection& q,const Projection& m,const Peak& p) {
++  const Eigen::Rotation2Dd rot(p.yaw);
++  double covered=0.;
++  for(const auto& c:q.walls) {
++    const XY xy=rot*c.point+p.xy;
++    const auto* match=m.nearestWall(xy,rot*c.normal);
++    if(match) covered+=1.-(match->point-xy).squaredNorm()/(4*m.step*m.step);
++  }
++  return covered/q.walls.size();
++}
++
++std::vector<Peak> correlate(const Projection& q,const Projection& m,int threads,
++                            const XY& lo,const XY& hi,double radius,double overlap,
++                            size_t peak_budget,
+                             const std::function<bool()>& expired) {
++  const bool directional=!m.wall_index.empty();
+   std::vector<std::vector<Peak>> bins(kAngles);
+ #pragma omp parallel for num_threads(threads) schedule(dynamic)
+   for (int i=0;i<kAngles;++i) {
+@@ -113,27 +162,92 @@
+       }
+     }
+     cv::GaussianBlur(score,score,{5,5},.85);
+-    for (int j=0;j<=kPeaks;++j) {
++    for (size_t j=0;j<=peak_budget && !expired();++j) {
+       double value;
+       cv::Point location;
+       cv::minMaxLoc(score,nullptr,&value,nullptr,&location);
+-      if (value<=0. || (j && value < kKeep*bins[i][0].score)) break;
++      if (value<=0. || (j && (!directional || j>kPeaks) && value < kKeep*bins[i][0].score)) break;
+       bins[i].push_back({value,yaw,m.point(location)});
+       cv::circle(score,location,int(2./m.step),cv::Scalar(0),-1);
+     }
+   }
+   std::vector<Peak> all,peaks;
+   for (const auto& bin:bins) all.insert(all.end(),bin.begin(),bin.end());
+-  std::stable_sort(all.begin(),all.end(),[](const Peak& a,const Peak& b){return a.score>b.score;});
+-  for (const Peak& p:all) {
+-    if (p.score<kKeep*all.front().score) break;
+-    if (std::any_of(peaks.begin(),peaks.end(),[&](const Peak& other){
+-          return (other.xy-p.xy).norm()<2. && std::cos(other.yaw-p.yaw)>.97;
+-        })) continue;
++  const auto stronger=[](const Peak& a,const Peak& b){return a.score>b.score;};
++  const auto covered=[&](const Peak& p) {
++    return std::any_of(peaks.begin(),peaks.end(),[&](const Peak& other) {
++      return (other.xy-p.xy).norm()<2. && std::cos(other.yaw-p.yaw)>.97;
++    });
++  };
++  std::stable_sort(all.begin(),all.end(),stronger);
++  for(const auto& p:all) {
++    if(p.score<kKeep*all.front().score)break;
++    if(covered(p))continue;
+     peaks.push_back(p);
+-    if (peaks.size()>kPeaks) break;
++    if(peaks.size()>peak_budget || expired())break;
++  }
++  // Strong peaks remain mandatory, including the overflow sentinel. Use
++  // only spare slots for one additional coverage maximum per spatial region.
++  // Partition the map before ranking. Additional seeds never replace the
++  // complete multiscale spatial search or change its acceptance criteria.
++  if(directional && peaks.size()<kPeaks) {
++    const int slots=kPeaks-int(peaks.size());
++    const XY span=(hi-lo).cwiseMax(m.step);
++    Eigen::Vector2i regions(1,1);
++    for(;;) {
++      Eigen::Index axis;
++      const double width=span.cwiseQuotient(regions.cast<double>()).maxCoeff(&axis);
++      if(width<=2*radius || (regions[axis]+1)*regions[1-axis]>slots)break;
++      ++regions[axis];
++    }
++#pragma omp parallel for num_threads(threads) schedule(dynamic)
++    for(size_t i=0;i<all.size();++i)
++      if(!expired())all[i].score=wallCoverage(q,m,all[i]);
++    std::stable_sort(all.begin(),all.end(),stronger);
++    std::vector<bool> selected(regions.prod(),false);
++    for(auto p:all) {
++      if(p.score<overlap)break;
++      if(covered(p))continue;
++      const Eigen::Vector2i cell=((p.xy-lo).cwiseQuotient(span).cwiseProduct(regions.cast<double>()))
++          .cast<int>().cwiseMax(0).cwiseMin(regions-Eigen::Vector2i::Ones());
++      const int id=cell.x()+regions.x()*cell.y();
++      if(selected[id])continue;
++      selected[id]=true;
++      p.regional=true;
++      peaks.push_back(p);
++    }
+   }
+   return peaks;
++}
++
++// A spinning sensor may only see a band of an otherwise tall wall. Its
++// lowest return is not a floor measurement. Use the densest translation
++// interval from distinct horizontal cells when there is sufficient support.
++bool horizontalOffset(const Projection& q,const Projection& m,const Eigen::Isometry3d& pose,double& dz) {
++  std::vector<double> offsets;
++  for(auto cell:q.horizontal_cells) {
++    const XY xy=pose.linear().topLeftCorner<2,2>()*q.point(cell)+pose.translation().head<2>();
++    const auto p=m.pixel(xy);
++    double best=4*m.step*m.step;
++    float z=0.;
++    for(int y=std::max(0,p.y-2);y<=std::min(m.height-1,p.y+2);++y)
++      for(int x=std::max(0,p.x-2);x<=std::min(m.width-1,p.x+2);++x) {
++        if(!std::isfinite(m.horizontal(y,x)))continue;
++        const double d=(m.point({x,y})-xy).squaredNorm();
++        if(d<best) {best=d;z=m.horizontal(y,x);}
++      }
++    if(best<4*m.step*m.step)offsets.push_back(z-q.horizontal(cell));
++  }
++  if(offsets.size()<8)return false;
++  std::sort(offsets.begin(),offsets.end());
++  size_t first=0,count=0;
++  for(size_t i=0,j=0;j<offsets.size();++j) {
++    while(offsets[j]-offsets[i]>2*m.step)++i;
++    if(j+1-i>count) {first=i;count=j+1-i;}
++  }
++  if(count<8 || count*2<=offsets.size())return false;
++  dz=offsets[first+count/2];
++  return true;
+ }
+ 
+ // Associate wall columns near a peak, then let KISS-Matcher robustly solve
+@@ -145,12 +259,7 @@
+   for (const auto& local:q.walls) {
+     const XY estimate=rotation*local.point+seed.xy;
+     const XY normal=rotation*local.normal;
+-    double best=4*m.step*m.step;
+-    const Column* match=nullptr;
+-    for (const auto& candidate:m.walls) {
+-      const double d=(candidate.point-estimate).squaredNorm();
+-      if (d<best && std::abs(normal.dot(candidate.normal))>.93) {best=d;match=&candidate;}
+-    }
++    const auto* match=m.nearestWall(estimate,normal);
+     if (!match) continue;
+     source.col(dz.size()) << local.point,0.;
+     target.col(dz.size()) << match->point,0.;
+@@ -210,8 +319,9 @@
+   if (!size.allFinite() || size.prod()>4e6 || size.maxCoeff()>8192 || padding>512)
+     return failure("gravity projection exceeds capacity");
+   const int side=2*int(padding)+1;
+-  Projection q(source,step,XY::Constant(-padding*step),side,side,true);
+-  Projection m(target,step,lo-XY::Constant(padding*step),int(std::ceil(size.x())),int(std::ceil(size.y())),false);
++  const bool directional=config_.multi_hypothesis_en && config_.direction_check_en;
++  Projection q(source,step,XY::Constant(-padding*step),side,side,true,directional);
++  Projection m(target,step,lo-XY::Constant(padding*step),int(std::ceil(size.x())),int(std::ceil(size.y())),false,directional);
+   if (expired()) return timeout();
+   if (q.walls.size()<8 || m.walls.size()<8) {
+     // There are no usable proposals. The spatial search still has its full domain.
+@@ -225,9 +335,13 @@
+   // The optional test clock may be stateful. Only sample it on the caller thread.
+   const auto stopVoting=[&]{return cancel.load() ||
+       std::chrono::duration<double>(Clock::now()-start).count()>=config_.match_timeout;};
+-  const auto peaks=correlate(q,m,config_.threads,stopVoting);
++  // Only the extra regional proposals share the old 12-slot shortlist.
++  // Strong tied peaks use the registered directional budget, including one
++  // overflow sentinel. Never commit a prefix of an incomplete search.
++  const size_t peak_budget=directional?std::max<size_t>(kPeaks,plan.max_direction_trials):kPeaks;
++  const auto peaks=correlate(q,m,config_.threads,lo,hi,radius,config_.overlap_min,peak_budget,stopVoting);
+   if (stopVoting() || expired()) return timeout();
+-  if (peaks.size()>kPeaks) return failure(config_.multi_hypothesis_en?
++  if (!directional && peaks.size()>kPeaks) return failure(config_.multi_hypothesis_en?
+       "gravity proposals truncated":"ambiguous global candidates");
+   // Parallel walls dominate ordinary overlap. Require the sparse end walls
+   // and openings to agree too, before allowing a globally ambiguous reset.
+@@ -240,12 +354,19 @@
+   std::vector<MatchResult> candidates;
+   for (size_t i=0;i<peaks.size();++i) {
+     if (expired()) return timeout();
++    if (i>=peak_budget) return failure("gravity proposals truncated");
++    if(trace && peaks[i].regional)
++      trace->stages.push_back({int(i),0,"regional coverage:"+std::to_string(peaks[i].score),elapsed()});
+     if (trace) trace->stages.push_back({int(i),0,"coarse_solve",elapsed()});
+     Eigen::Isometry3d seed=Eigen::Isometry3d::Identity();
+     size_t support=0;
+     if(!solveColumns(q,m,peaks[i],seed,support)) {
+       if(trace)trace->stages.push_back({int(i),0,"column solve rejected:"+std::to_string(support),elapsed()});
+       continue;
++    }
++    if(directional) {
++      const bool horizontal=horizontalOffset(q,m,seed,seed.translation().z());
++      if(trace)trace->stages.push_back({int(i),0,horizontal?"horizontal height":"wall height fallback",elapsed()});
+     }
+     if(config_.direction_check_en && trace && trace->proposals.size()>=plan.max_direction_trials)
+       return failure("gravity proposals truncated");
+--- a/src/sa_livo/src/hypothesis_manager.cpp
++++ b/src/sa_livo/src/hypothesis_manager.cpp
+@@ -22,7 +22,7 @@
+ }
+ }
+ 
+-bool RelocalizationManager::integrateScan(Packet& packet,Pose& prediction) {
++bool RelocalizationManager::integrateScan(Packet& packet,Pose& prediction,GravityInterval* interval) {
+   const auto& imu=packet.imu;
+   auto& offsets=packet.point_time_from_end;
+   if(imu.size()<2 || (!offsets.empty() && offsets.size()!=packet.cloud.size()) ||
+@@ -76,8 +76,14 @@
+     const Vec axis=w.norm()>1e-10 ? w.normalized() : Vec::UnitX();
+     const Eigen::Matrix3d mid=p.linear()*Eigen::AngleAxisd(.5*dt*w.norm(),axis).toRotationMatrix();
+     const Vec specific=R_imu_lidar_.transpose()*((1-u)*a.acceleration+u*b.acceleration-packet.acc_bias);
++    const Vec force=mid*specific;
++    if(interval) {
++      // In the query anchor frame, without a gravity or initial speed assumption.
++      interval->delta_p+=dt*interval->delta_v+.5*dt*dt*force;
++      interval->delta_v+=dt*force;
++    }
+     Vec acc=Vec::Zero();
+-    if(motion_.gravityReliable())acc=mid*specific+motion_.gravity;
++    if(motion_.gravityReliable())acc=force+motion_.gravity;
+     p.translation()+=dt*velocity+.5*dt*dt*acc-p.linear()*lever;
+     velocity+=dt*acc;
+     p.linear()=p.linear()*Eigen::AngleAxisd(dt*w.norm(),axis).toRotationMatrix();
+@@ -242,7 +248,7 @@
+     return {Vote::Conflict,corrected};
+   return {};
+ }
+-// Retrieve once in the whole landmark catalogue, with no pose prior. Use the
++// Retrieve across the whole landmark catalogue, with no pose prior. Use the
+ // best descriptor of each multi-view point, keeping the source viewpoint for
+ // a second, visibility-constrained solve around the retrieved pose.
+ Evidence independentVisual(const Config& cfg,const MapEvidence& map,const std::deque<QueryImage>& images,
+@@ -251,25 +257,29 @@
+   const auto& landmarks=map.landmarks;
+   const auto& ids=map.observations();
+   if(!cfg.cross_view_en || landmarks.size()<36 || ids.size()!=landmarks.size() || images.size()<2)return {};
+-  std::map<uint64_t,std::vector<size_t>> tracks;
+-  for(size_t i=0;i<ids.size();++i)tracks[ids[i].second].push_back(i);
++  const bool verified=!map.visual_mask.empty();
+   std::vector<size_t> usable;
+   cv::Mat descriptors;
+-  for(const auto& [key,track]:tracks) {
+-    const auto& first=landmarks[track.front()];
+-    bool baseline=false;
+-    for(auto i:track)
+-      if(ids[i].first!=ids[track.front()].first && (first.camera_position-landmarks[i].camera_position).norm()>=.10 &&
+-         (first.position-landmarks[i].position).norm()<=.12)baseline=true;
+-    if(!baseline)continue;
+-    for(auto i:track) {
+-      if((first.position-landmarks[i].position).norm()>.12)continue;
+-      usable.push_back(i);
+-      descriptors.push_back(cv::Mat(1,32,CV_8U,const_cast<uint8_t*>(landmarks[i].descriptor.data())));
+-    }
+-  }
+-  if(usable.size()<36)return {};
++  if(!verified) {
++    std::map<uint64_t,std::vector<size_t>> tracks;
++    for(size_t i=0;i<ids.size();++i)tracks[ids[i].second].push_back(i);
++    for(const auto& [key,track]:tracks) {
++      const auto& first=landmarks[track.front()];
++      bool baseline=false;
++      for(auto i:track)
++        if(ids[i].first!=ids[track.front()].first && (first.camera_position-landmarks[i].camera_position).norm()>=.10 &&
++           (first.position-landmarks[i].position).norm()<=.12)baseline=true;
++      if(!baseline)continue;
++      for(auto i:track) {
++        if((first.position-landmarks[i].position).norm()>.12)continue;
++        usable.push_back(i);
++        descriptors.push_back(cv::Mat(1,32,CV_8U,const_cast<uint8_t*>(landmarks[i].descriptor.data())));
++      }
++    }
++    if(usable.size()<36)return {};
++  }
+   auto orb=cv::ORB::create(1200);
++  if(verified)orb->setFastThreshold(10);
+   std::vector<std::pair<int64_t,Pose>> anchors;
+   for(auto it=images.rbegin();it!=images.rend();++it) {
+     if(cancel.load())return {};
+@@ -279,18 +289,32 @@
+        image.pixels->cols!=image.model->width || image.pixels->rows!=image.model->height ||
+        (!anchors.empty() && image.header_ns>=anchors.back().first))continue;
+     Features frame{&image};
+-    orb->detectAndCompute(*image.pixels,image.model->mask?*image.model->mask:cv::Mat(),frame.keypoints,frame.descriptors);
++    cv::Mat mask=image.model->mask?*image.model->mask:cv::Mat();
++    if(verified) {
++      if(map.visual_mask.size()!=image.pixels->size())continue;
++      if(mask.empty())mask=map.visual_mask;
++      else {
++        cv::Mat intersection;
++        cv::bitwise_and(mask,map.visual_mask,intersection);
++        mask=intersection;
++      }
++    }
++    orb->detectAndCompute(*image.pixels,mask,frame.keypoints,frame.descriptors);
+     if(frame.descriptors.rows<18)continue;
+-    std::vector<cv::DMatch> matches;
+-    cv::BFMatcher(cv::NORM_HAMMING).match(descriptors,frame.descriptors,matches);
+-    std::map<uint64_t,cv::DMatch> best;
+-    for(const auto& m:matches) {
+-      const auto id=ids[usable[m.queryIdx]].second;
+-      auto prev=best.find(id);
+-      if(prev==best.end() || m.distance<prev->second.distance)best[id]=m;
+-    }
+     std::vector<VisualLandmark> chosen;
+-    for(const auto& [id,m]:best)chosen.push_back(landmarks[usable[m.queryIdx]]);
++    if(verified)chosen=map.retrieve(frame.descriptors);
++    else {
++      std::vector<cv::DMatch> matches;
++      cv::BFMatcher(cv::NORM_HAMMING).match(descriptors,frame.descriptors,matches);
++      std::map<uint64_t,cv::DMatch> best;
++      for(const auto& m:matches) {
++        const auto id=ids[usable[m.queryIdx]].second;
++        auto prev=best.find(id);
++        if(prev==best.end() || m.distance<prev->second.distance)best[id]=m;
++      }
++      for(const auto& [id,m]:best)chosen.push_back(landmarks[usable[m.queryIdx]]);
++    }
++    if(chosen.size()<18 || cancel.load())continue;
+     auto retrieval=visualPose(frame,chosen,Pose::Identity(),true);
+     if(retrieval.vote==Vote::Unknown)continue;
+     auto result=visualPose(frame,chosen,retrieval.anchor);
+--- a/src/sa_livo/src/kiss_relocalizer.cpp
++++ b/src/sa_livo/src/kiss_relocalizer.cpp
+@@ -302,7 +302,9 @@
+     plan.residual_cache=true;
+     plan.query_local_residual=true;
+     plan.prune_impossible=true;
+-    if(!gravity_available) failure.gravity_status="gravity unavailable";
++    const bool force_only=!gravity_available && config_.direction_check_en &&
++        plan.proposal_axis.allFinite() && std::abs(plan.proposal_axis.norm()-1.)<1e-6;
++    if(!gravity_available && !force_only) failure.gravity_status="gravity unavailable";
+     else if(!config_.gravity_search) failure.gravity_status="gravity proposals disabled";
+     else {
+       // Gravity may add seeds and reorder tiles. It may never replace the full
+@@ -310,12 +312,14 @@
+       SearchTrace auxiliary;
+       SearchPlan gravity_plan=plan;
+       gravity_plan.seconds=elapsed;
+-      auto proposal=matchGravity(source,map,gravity_lidar,cancel,gravity_plan,&auxiliary,refinement);
+-      failure.gravity_status=proposal.reason;
++      const auto& axis=force_only ? plan.proposal_axis : gravity_lidar;
++      auto proposal=matchGravity(source,map,axis,cancel,gravity_plan,&auxiliary,refinement);
++      failure.gravity_status=force_only ? "gravity unavailable, specific force seeds: "+proposal.reason
++                                       : proposal.reason;
+       if(config_.direction_check_en)direction_trials=auxiliary.proposals.size();
+       if(trace) {
+         for(const auto& s:auxiliary.stages)
+-          trace->stages.push_back({-1,s.job,"gravity:"+s.name,s.elapsed});
++          trace->stages.push_back({-1,s.job,(force_only?"specific_force:":"gravity:")+s.name,s.elapsed});
+         trace->proposals=std::move(auxiliary.proposals);
+       }
+       if(!auxiliary.complete) {failure.reason=proposal.reason;return failure;}
+@@ -329,7 +333,7 @@
+           const auto seed=reverseHeading(candidates[i].T_map_lidar);
+           stage(-1,int(i),"opposite_heading");
+           auto fit=refine(*refinement,seed,true,plan.refinement_stats);
+-          if(fit.success && (fit.T_map_lidar.linear()*gravity_lidar.normalized()).dot(map.metadata().gravity.normalized())<
++          if(fit.success && (fit.T_map_lidar.linear()*axis.normalized()).dot(map.metadata().gravity.normalized())<
+              std::cos(config_.gravity_max_deg*kPi/180.)) {fit.success=false;fit.reason="gravity mismatch";}
+           if(trace) trace->proposals.push_back({-1,int(i),0,true,seed,fit});
+           if(fit.success)candidates.push_back(std::move(fit));
+--- a/src/sa_livo/src/localization_manager.cpp
++++ b/src/sa_livo/src/localization_manager.cpp
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "localization.h"
++#include "map_evidence.h"
+ #include "ncd_search_trace.h"
+ #include <sstream>
+ #include <pcl/common/transforms.h>
+@@ -290,6 +291,7 @@
+   selected_=false;comparison_={};
+   alternatives_.clear();pending_.reset();confirmed_.reset();recovery_delivered_=false;
+   last_scan_id_=candidate_version_=0;trace_.reset();
++  gravity_window_.clear();
+   motion_=LocalMotion();previous_interval_=0.;previous_velocity_.setZero();
+   anchor_.reset(); collected_.reset(); anchor_stamp_=-1; collected_frames_=verified_frames_=0; imu_window_.clear();
+   previous_scan_.reset();
+@@ -364,6 +366,19 @@
+       }
+       if(result.success && !validTransform(result.T_map_lidar)) {failed("invalid global transform");return;}
+       if(result.success) alternatives_={result};
++      else if(config_.direction_check_en && config_.cross_view_en && config_.query_camera &&
++              map_->evidence() && !map_->evidence()->visual_mask.empty() &&
++              map_->evidence()->landmarks.size()>=36) {
++        // A complete LiDAR search can have no viable seed. Give the verified
++        // catalogue one independent retrieval on the next fresh snapshot.
++        // No provisional identity pose, and no new deadline or generation.
++        state_=State::VERIFYING;
++        reason_="empty LiDAR search, checking independent visual evidence";
++        selected_=false;
++        verified_frames_=0;
++        verify_stamp_=launch_stamp_;
++        return;
++      }
+     }
+     if(!result.success) { failed(result.reason); return; }
+     selected_=!config_.direction_check_en;
+@@ -397,6 +412,66 @@
+   return matcher_.stationaryTransform(packet.cloud,*anchor_,transform);
+ }
+ 
++// Fit IMU positions minus the double integral of rotated specific force:
++// y(t) = p0 + v0*t + gravity*t^2/2. Eliminate the unknown p0 and v0
++// before estimating gravity. The LiDAR poses have not used this estimate.
++void RelocalizationManager::fitQueryGravity() {
++  using Vec=Eigen::Vector3d;
++  const size_t n=gravity_window_.size();
++  if(n<6)return; // Three fitted coefficients and at least three residual degrees of freedom.
++  std::vector<Vec> y(n);
++  std::vector<double> t(n),q(n);
++  Vec dv=Vec::Zero(),dp=Vec::Zero(),mean=Vec::Zero();
++  double centre=0.;
++  for(size_t i=0;i<n;++i) {
++    const auto& scan=gravity_window_[i];
++    if(i) {
++      const double dt=scan.stamp-gravity_window_[i-1].stamp;
++      if(!(dt>0. && dt<=config_.sensor_timeout))return;
++      dp+=dv*dt+scan.delta_p;
++      dv+=scan.delta_v;
++    }
++    t[i]=scan.stamp-gravity_window_.front().stamp;
++    centre+=t[i]/n;
++    y[i]=scan.imu_position-dp;
++    mean+=y[i]/n;
++  }
++  double tt=0.,tq=0.;
++  Vec ty=Vec::Zero();
++  for(size_t i=0;i<n;++i) {
++    t[i]-=centre;
++    q[i]=.5*t[i]*t[i];
++    tt+=t[i]*t[i];
++    tq+=t[i]*q[i];
++    ty+=t[i]*(y[i]-mean);
++  }
++  if(!(tt>0.))return;
++  double qq=0.;
++  Vec qy=Vec::Zero();
++  for(size_t i=0;i<n;++i) {
++    q[i]-=.5*tt/n+t[i]*tq/tt;
++    y[i]-=mean+t[i]*ty/tt;
++    qq+=q[i]*q[i];
++    qy+=q[i]*y[i];
++  }
++  if(!(qq>0.))return;
++  const Vec gravity=qy/qq;
++  if(!gravity.allFinite() || std::abs(gravity.norm()-9.81)>=.5)return;
++
++  // Position scatter is estimated over the whole window. Include a voxel
++  // quantization floor so a short, nearly exact fit cannot imply reliable tilt.
++  double scatter=0.;
++  for(size_t i=0;i<n;++i)scatter+=(y[i]-gravity*q[i]).squaredNorm();
++  const double floor=config_.fine_resolution*config_.fine_resolution/(12.*std::max(1,config_.min_inliers));
++  const double variance=std::pow(config_.reset_acc_bias_std,2)+
++      std::max(scatter/(n-3),floor)/qq+gravity.squaredNorm()*motion_.rotation_variance;
++  if(!std::isfinite(variance))return;
++  motion_.gravity_variance=variance;
++  motion_.gravity=gravity;
++  if(motion_.gravityReliable())
++    mean_acc_=-R_imu_lidar_*local_pose_.linear().transpose()*gravity.normalized()*9.81;
++}
++
+ bool RelocalizationManager::trackMotion(Packet& packet,Eigen::Isometry3d& relative) {
+   motion_failure_="invalid IMU or scan timing";
+   if (packet.imu.empty()) return false;
+@@ -411,8 +486,11 @@
+   const Eigen::Vector3d axis=speed>1.e-9 ? omega.normalized() : Eigen::Vector3d::UnitX();
+   const Eigen::Vector3d body_velocity=local_pose_.linear().transpose()*local_velocity_;
+   Eigen::Isometry3d predicted=local_pose_;
++  const bool collecting=config_.multi_hypothesis_en && config_.motion_query && state_==State::COLLECTING;
++  GravityInterval interval;
++  const Eigen::Vector3d lever=R_imu_lidar_.transpose()*packet.imu_to_lidar;
+   if(config_.multi_hypothesis_en) {
+-    if(!integrateScan(packet,predicted)) return false;
++    if(!integrateScan(packet,predicted,collecting ? &interval : nullptr)) return false;
+   } else if (!packet.point_time_from_end.empty()) {
+     if (packet.point_time_from_end.size()!=packet.cloud.size()) return false;
+     for (size_t i=0;i<packet.cloud.size();++i) {
+@@ -439,6 +517,7 @@
+     if (wider) packet.cloud=std::move(query);
+     collected_=packet.cloud.makeShared();
+     anchor_stamp_=motion_stamp_=packet.stamp; collected_frames_=1;
++    if(collecting)gravity_window_.push_back({packet.stamp,-lever});
+     motion_.stamp=motion_stamp_;
+     mean_acc_=acc;
+     relative.setIdentity();
+@@ -469,19 +548,16 @@
+   relative.linear()=Eigen::Quaterniond(relative.linear()).normalized().toRotationMatrix();
+   if(config_.multi_hypothesis_en) {
+     const Eigen::Vector3d measured=(relative.translation()-local_pose_.translation())/dt;
+-    // The finite difference measures midpoint speed. Derive gravity from the
+-    // difference between measured acceleration and rotated specific force.
++    if(collecting) {
++      interval.stamp=packet.stamp;
++      interval.imu_position=relative.translation()-relative.linear()*lever;
++      gravity_window_.push_back(interval);
++      if(gravity_window_.size()>64)gravity_window_.pop_front();
++    }
++    // Convert midpoint speed to end-of-interval speed for the next prediction.
+     local_velocity_=measured;
+     if(previous_interval_>0.) {
+       const Eigen::Vector3d acceleration=(measured-previous_velocity_)/(.5*(previous_interval_+dt));
+-      const Eigen::Vector3d specific=relative.linear()*R_imu_lidar_.transpose()*(acc-packet.acc_bias);
+-      const Eigen::Vector3d gravity=acceleration-specific;
+-      if(config_.motion_query && state_==State::COLLECTING && std::abs(gravity.norm()-9.81)<.5) {
+-        local_acc_sum_+=dt*gravity;motion_acc_duration_+=dt;
+-        motion_.gravity=local_acc_sum_/motion_acc_duration_;
+-        motion_.gravity_variance=std::pow(config_.reset_acc_bias_std,2)+
+-            (motion_.gravity-gravity).squaredNorm()+std::pow(config_.fine_resolution/motion_acc_duration_,2);
+-      }
+       local_velocity_+=.5*dt*acceleration;
+     }
+     previous_velocity_=measured;
+@@ -645,6 +721,10 @@
+     reason_=winner>=0?"unique candidate, waiting for independent scans":
+         config_.direction_check_en?"waiting for independent evidence":"ambiguous global candidates";
+     logEvent("compare",reason_,stamp,id,&task);
++    if(task.candidates.empty()) {
++      failed("no candidate after independent visual retrieval");
++      return;
++    }
+     if(task.candidates.size()!=alternatives_.size())++candidate_version_;
+     alternatives_=std::move(task.candidates);
+     comparison_=std::move(task.comparison);
+@@ -847,11 +927,25 @@
+     motion_.stamp=packet.stamp;motion_.pose=relative;
+   }
+   if(config_.direction_check_en && !track_motion)motion_stamp_=packet.stamp;
++  if(config_.multi_hypothesis_en && config_.motion_query)fitQueryGravity();
+   ++attempts_; ++generation_; launched_generation_=generation_; launch_stamp_=packet.stamp;
+   cancel_=std::make_shared<std::atomic<bool>>(false); launched_at_=std::chrono::steady_clock::now();
+   auto source=std::make_shared<const Cloud>(*collected_); auto map=map_; auto token=cancel_; auto config=config_;
+   auto function=match_function_; Eigen::Vector3d gravity=relative.linear()*R_imu_lidar_.transpose()*(-mean_acc_.normalized());
+-  if(config_.multi_hypothesis_en && config_.motion_query && !motion_.gravityReliable()) gravity.setZero();
++  Eigen::Vector3d proposal_axis=Eigen::Vector3d::Zero();
++  if(config_.multi_hypothesis_en && config_.motion_query && !motion_.gravityReliable()) {
++    gravity.setZero();
++    // Under acceleration the mean specific force is not a measured tilt.
++    // Use it only to generate additional proposals. It cannot veto the full
++    // 3D search, initialize the tracker, or pass independent verification.
++    if(config_.direction_check_en && config_.gravity_search && gravity_window_.size()>=6) {
++      const double span=gravity_window_.back().stamp-gravity_window_.front().stamp;
++      Eigen::Vector3d sum=Eigen::Vector3d::Zero();
++      for(size_t i=1;i<gravity_window_.size();++i)sum-=gravity_window_[i].delta_v;
++      if(span>0. && sum.allFinite() && std::abs(sum.norm()/span-9.81)<.5)
++        proposal_axis=sum.normalized();
++    }
++  }
+   comparison_.last_view=relative;
+   propagation_version_=packet.propagation_version;
+   candidate_version_=1;
+@@ -864,6 +958,8 @@
+     std::ofstream metadata(stem.string()+".yaml");
+     metadata<<std::setprecision(17)<<"anchor_stamp: "<<anchor_stamp_<<"\nlaunch_stamp: "<<launch_stamp_
+             <<"\ngravity: ["<<gravity.x()<<", "<<gravity.y()<<", "<<gravity.z()<<"]\n";
++    if(!proposal_axis.isZero())
++      metadata<<"specific_force_axis: ["<<proposal_axis.x()<<", "<<proposal_axis.y()<<", "<<proposal_axis.z()<<"]\n";
+     if (!metadata) throw std::runtime_error("cannot record localization query metadata");
+   }
+   if(!config_.query_record_dir.empty()) {
+@@ -871,9 +967,11 @@
+     logEvent("launch","searching complete prior map",launch_stamp_,last_scan_id_);
+   }
+   const Eigen::Vector3d hint=hint_; const bool have_hint=have_hint_;
+-  future_=std::async(std::launch::async,[source,map,token,config,function,gravity,hint,have_hint,trace=trace_]() {
++  future_=std::async(std::launch::async,[source,map,token,config,function,gravity,proposal_axis,hint,have_hint,trace=trace_]() {
+     if(function) return function(*source,gravity,*token);
+-    return KissRelocalizer(config).matchTraced(*source,*map,gravity,*token,have_hint ? &hint : nullptr,trace.get());
++    SearchPlan plan;
++    plan.proposal_axis=proposal_axis;
++    return KissRelocalizer(config).matchPlanned(*source,*map,gravity,*token,have_hint ? &hint : nullptr,plan,trace.get());
+   });
+   state_=State::RELOCALIZING; reason_="searching complete prior map";
+   return false;
+--- a/src/sa_livo/src/map_evidence.cpp
++++ b/src/sa_livo/src/map_evidence.cpp
+@@ -1,6 +1,8 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "map_evidence.h"
+ #include <openssl/evp.h>
++#include <opencv2/features2d.hpp>
++#include <cstring>
+ #include <filesystem>
+ #include <fstream>
+ #include <sstream>
+@@ -20,11 +22,11 @@
+   return ((p.x()&mask)<<42)|((p.y()&mask)<<21)|(p.z()&mask);
+ }
+ Eigen::Vector3i grid(const Vec& p) {return (p/pitch).array().floor().cast<int>();}
+-std::string binding(const Config& cfg) {
++std::string binding(const Config& cfg,bool verified) {
+   using namespace std::filesystem;
+   auto dir=path(cfg.map_path).parent_path();
+   std::ostringstream header;
+-  header<<"SALIVO/RAY/ORB/1 "<<pitch<<" "<<cfg.frame_id<<" "<<cfg.calibration_id;
++  header<<"SALIVO/RAY/ORB/"<<(verified?2:1)<<" "<<pitch<<" "<<cfg.frame_id<<" "<<cfg.calibration_id;
+   // Summary includes the six source digests, rig, clock boundary and export inventory.
+   for(const auto& f:std::vector<path>{cfg.map_path,cfg.metadata_path,cfg.map_index_path,
+                                       dir/"optimized_trajectory.tum",dir/"offline_summary.yaml"})
+@@ -67,12 +69,31 @@
+   };
+   auto& end=cells_[key(grid(p))];
+   mark(end.hit,end.solid);
++  if(d<30.) {
++    rays_.back().next_near=end.near_hit;
++    end.near_hit=rays_.size();
++  }
+   const Vec u=(p-o)/d;
+   for(double t=0;t<d-2*pitch;t+=pitch*.75) {
+     auto& c=cells_[key(grid(o+t*u))];
+     mark(c.free,c.empty);
+   }
+ }
++bool MapEvidence::touchesSurface(const Vec& point) const {
++  // Keep this proximity check independent from the evaluation holdout.
++  // A long ray can traverse a near voxel and alter its free-space vote.
++  // Only consult the separate endpoint slot for direct returns <30 m.
++  if(!valid(point))return false;
++  const auto center=grid(point);
++  for(int x=-1;x<=1;++x)for(int y=-1;y<=1;++y)for(int z=-1;z<=1;++z) {
++    auto it=cells_.find(key(center+Eigen::Vector3i(x,y,z)));
++    if(it==cells_.end())continue;
++    for(auto index=it->second.near_hit;index;index=rays_[index-1].next_near)
++      if((rays_[index-1].endpoint.cast<double>()-point).squaredNorm()<=.20*.20)return true;
++  }
++  return false;
++}
++
+ RayVote MapEvidence::probe(const Vec& o,const Vec& p,double tolerance,double* residual) const {
+   if(residual) *residual=std::numeric_limits<double>::infinity();
+   const double d=(p-o).norm();
+@@ -108,9 +129,107 @@
+   return RayVote::Unknown;
+ }
+ 
++namespace {
++// A word match only shortlists a neighbourhood. The full ORB ratio and
++// reciprocal test, PnP, visibility and two-image checks still run afterwards.
++uint32_t word(const uint8_t* p,unsigned k) {
++  return (k<<16) | (unsigned(p[k])<<8) | p[k+16];
++}
++int distance(const uint8_t* a,const uint8_t* b) {
++  int value=0;
++  for(size_t i=0;i<32;i+=8) {
++    uint64_t x,y;
++    std::memcpy(&x,a+i,8);
++    std::memcpy(&y,b+i,8);
++    value+=__builtin_popcountll(x^y);
++  }
++  return value;
++}
++}
++
++void MapEvidence::indexViews() {
++  require(landmarks.size()%2==0,"missing stereo observation");
++  for(size_t i=0;i<landmarks.size();i+=2) {
++    const auto& a=landmarks[i];
++    const auto& b=landmarks[i+1];
++    require(observations_[i].first!=observations_[i+1].first &&
++            observations_[i].second==i/2 && observations_[i+1].second==i/2 &&
++            (a.position-b.position).norm()<=1.e-8 &&
++            (a.camera_position-b.camera_position).norm()>=.10 &&
++            distance(a.descriptor.data(),b.descriptor.data())<=64,"inconsistent stereo pair");
++    for(size_t j=i;j<i+2;++j)for(unsigned k=0;k<16;++k)
++      words_[word(landmarks[j].descriptor.data(),k)].push_back(j);
++  }
++}
++
++std::vector<VisualLandmark> MapEvidence::retrieve(const cv::Mat& descriptors) const {
++  if(descriptors.cols!=32 || descriptors.type()!=CV_8UC1 || words_.empty())return {};
++  // One vote per query pixel. Ignore common words so a repetitive image
++  // cannot force a linear scan through the complete map.
++  std::map<uint64_t,std::pair<size_t,size_t>> votes;
++  std::vector<bool> cross_place_tie(descriptors.rows,false);
++  for(int i=0;i<descriptors.rows;++i) {
++    const uint8_t* d=descriptors.ptr<uint8_t>(i);
++    int best=65;
++    size_t winner=0;
++    bool ambiguous=false;
++    for(unsigned k=0;k<16;++k) {
++      auto it=words_.find(word(d,k));
++      if(it==words_.end() || it->second.size()>64)continue;
++      for(auto j:it->second) {
++        int h=distance(d,landmarks[j].descriptor.data());
++        if(h<best) {best=h;winner=j;ambiguous=false;}
++        else if(h==best && best<=64 && j/2!=winner/2 &&
++                (landmarks[j].camera_position-landmarks[winner].camera_position).squaredNorm()>4.*4.)
++          ambiguous=true;
++      }
++    }
++    if(ambiguous)cross_place_tie[i]=true;
++    if(best>64 || ambiguous)continue;
++    auto& vote=votes[observations_[winner].first];
++    ++vote.first;
++    vote.second=winner;
++  }
++  const auto top=std::max_element(votes.begin(),votes.end(),[](const auto& x,const auto& y) {
++    return x.second.first<y.second.first;
++  });
++  if(top==votes.end() || top->second.first<3)return {};
++  const Vec center=landmarks[top->second.second].camera_position;
++  for(const auto& [id,other]:votes)
++    if(other.first==top->second.first &&
++       (landmarks[other.second].camera_position-center).squaredNorm()>4.*4.)return {};
++  // Shortlist at most 320 tracks, ordered by the nearer source camera.
++  std::vector<std::pair<double,size_t>> local;
++  for(size_t i=0;i<landmarks.size();i+=2) {
++    const double d=std::min((landmarks[i].camera_position-center).squaredNorm(),
++                            (landmarks[i+1].camera_position-center).squaredNorm());
++    if(d<=4.*4.)local.emplace_back(d,i);
++  }
++  const auto count=std::min<size_t>(local.size(),320);
++  if(count<18)return {};
++  std::partial_sort(local.begin(),local.begin()+count,local.end());
++  cv::Mat selected(2*count,32,CV_8UC1);
++  for(size_t i=0;i<2*count;++i)
++    std::memcpy(selected.ptr(i),landmarks[local[i/2].second+i%2].descriptor.data(),32);
++  std::vector<cv::DMatch> matches;
++  cv::BFMatcher(cv::NORM_HAMMING).match(selected,descriptors,matches);
++  std::vector<VisualLandmark> result;
++  for(size_t i=0;i<count;++i) {
++    const size_t which=matches[2*i].distance>matches[2*i+1].distance;
++    // A reciprocal PnP match must use this same nearest query feature.
++    // Localizing the search must not turn a cross-place tie into an inlier.
++    if(cross_place_tie[matches[2*i+which].trainIdx])continue;
++    result.push_back(landmarks[local[i].second+which]);
++  }
++  return result;
++}
++
+ void MapEvidence::save(const Config& cfg,const std::string& path) const {
+   require(!rays_.empty() && observations_.size()==landmarks.size(),"missing source");
+-  const auto header=binding(cfg);
++  const bool verified=!visual_mask.empty();
++  if(verified)require(visual_mask.type()==CV_8UC1 && visual_mask.isContinuous() &&
++                      visual_mask.cols<=8192 && visual_mask.rows<=8192,"invalid visual mask");
++  const auto header=binding(cfg,verified);
+   const auto tmp=path+".staging-"+std::to_string(getpid());
+   require(!std::filesystem::exists(tmp),"staging exists");
+   try {
+@@ -120,6 +239,11 @@
+     auto put=[&](const auto* v,size_t n=1){out.write(reinterpret_cast<const char*>(v),n*sizeof(*v));};
+     const uint64_t counts[]={rays_.size(),landmarks.size()};
+     put(counts,2);
++    if(verified) {
++      const uint32_t shape[]={uint32_t(visual_mask.rows),uint32_t(visual_mask.cols)};
++      put(shape,2);
++      put(visual_mask.data,visual_mask.total());
++    }
+     for(const auto& r:rays_) {
+       put(&r.source.first);put(&r.source.second);
+       put(r.origin.data(),3);put(r.endpoint.data(),3);
+@@ -141,13 +265,24 @@
+   in.exceptions(std::ios::badbit|std::ios::failbit);
+   std::string line;
+   std::getline(in,line);
+-  require(line==binding(cfg),"wrong map, trajectory, calibration, source or index");
++  const bool verified=line.rfind("SALIVO/RAY/ORB/2 ",0)==0;
++  require(line==binding(cfg,verified),"wrong map, trajectory, calibration, source or index");
+   auto get=[&](auto* v,size_t n=1){in.read(reinterpret_cast<char*>(v),n*sizeof(*v));};
+   uint64_t nr,nv,source,id;
+   get(&nr);get(&nv);
++  uint32_t shape[2]={};
++  if(verified) {
++    get(shape,2);
++    require(shape[0] && shape[0]<=8192 && shape[1] && shape[1]<=8192,"invalid visual mask");
++  }
++  const size_t mask_bytes=verified?8+size_t(shape[0])*shape[1]:0;
+   require(nr && nr<=5000000 && nv<=1000000 &&
+-          std::filesystem::file_size(cfg.evidence_path)==line.size()+1+16+40*nr+96*nv,"invalid length");
++          std::filesystem::file_size(cfg.evidence_path)==line.size()+1+16+40*nr+96*nv+mask_bytes,"invalid length");
+   auto map=std::make_shared<MapEvidence>();
++  if(verified) {
++    map->visual_mask.create(shape[0],shape[1],CV_8UC1);
++    get(map->visual_mask.data,map->visual_mask.total());
++  }
+   map->rays_.reserve(nr);
+   for(uint64_t i=0;i<nr;++i) {
+     Eigen::Vector3f o,p;
+@@ -162,6 +297,7 @@
+     map->addView(source,id,l);
+   }
+   require(nr==map->size() && nv==map->landmarks.size(),"duplicate source");
++  if(verified)map->indexViews();
+   return map;
+ }
+ } // namespace sa_localization
+--- a/src/sa_livo/src/offline_association.cpp
++++ b/src/sa_livo/src/offline_association.cpp
+@@ -74,8 +74,13 @@
+       }
+       auto& plane=b.planes[live[id]];
+       if(plane.normal.dot(normal)<0) normal=-normal;
++      // First-order PCA eigenvector perturbation in the less constrained
++      // tangent direction. Roundoff can make a planar sample's λ0 negative.
++      const double gap=lambda[1]-lambda[0];
++      const double variance=std::max(0.,lambda[0])*lambda[1]/(n*gap*gap);
+       plane.measurements.push_back({j,pose.q.conjugate()*(center-pose.p),
+-          pose.q.conjugate()*normal,std::move(bin.support),std::sqrt(lambda[1])});
++          pose.q.conjugate()*normal,std::move(bin.support),std::sqrt(lambda[1]),
++          variance,2.*std::sqrt(lambda[2])});
+     }
+     bins[j].clear();
+   }
+--- a/src/sa_livo/src/offline_export.cpp
++++ b/src/sa_livo/src/offline_export.cpp
+@@ -278,6 +278,12 @@
+     row["final_cost_imu_plane_vision"]=values(x.cost);
+     if(r.profile.enabled()) {
+       row["plane_normal_observations"]=x.normal;
++      if(r.profile.guarded()) {
++        row["normal_groups"]=x.normal_groups;
++        row["normal_correlated_observations"]=x.normal_correlated;
++        row["normal_max_group_size"]=x.normal_max_group;
++        row["normal_effective_observations"]=x.normal_effective;
++      }
+       row["association_sha256"]=x.association_sha256;
+       row["plane_sha256"]=x.plane_sha256; row["vision_sha256"]=x.vision_sha256;
+       row["cross_window_accepted"]=x.cross_accepted; row["cross_window_rejected"]=x.cross_rejected;
+--- a/src/sa_livo/src/offline_factors.cpp
++++ b/src/sa_livo/src/offline_factors.cpp
+@@ -3,6 +3,7 @@
+ #include "offline_observability.h"
+ #include <ceres/ceres.h>
+ #include <Eigen/Eigenvalues>
++#include <algorithm>
+ #include <array>
+ #include <cstring>
+ #include <stdexcept>
+@@ -77,17 +78,73 @@
+   }
+ };
+ 
+-template<bool normals> struct Survey {
++constexpr double normalSigma=.039;
++struct PlaneFactor {
++  const PlaneObservation* observation;
++  double sigma=normalSigma,weight=1.;
++};
++
++bool correlated(const PlaneObservation& a,const PlaneObservation& b) {
++  // These centres and normals share one sensor frame. The same orientation
++  // alone is insufficient: require overlap of finite footprints and check
++  // the point-to-plane distances in both directions, independent of sign.
++  const Vec3 d=a.center-b.center;
++  const double span=a.extent+b.extent;
++  return d.squaredNorm()<=span*span && std::abs(a.normal.dot(b.normal))>=.997 &&
++         std::abs(a.normal.dot(d))<=.04 && std::abs(b.normal.dot(d))<=.04;
++}
++
++void weightNormals(std::vector<std::vector<PlaneFactor>>& selected,Report& report) {
++  std::map<size_t,std::vector<PlaneFactor*>> frames;
++  for(auto& plane:selected) for(auto& f:plane) frames[f.observation->index].push_back(&f);
++  for(auto& [frame,observations]:frames) {
++    // Stable source ordering, including after cross-window track merges.
++    std::sort(observations.begin(),observations.end(),[](const auto* a,const auto* b) {
++      return a->observation->support.front()<b->observation->support.front();
++    });
++    std::vector<std::vector<PlaneFactor*>> groups;
++    for(auto* f:observations) {
++      // Complete linkage avoids chaining a row of distant wall patches
++      // into one direction observation via intermediate neighbours.
++      auto match=std::find_if(groups.begin(),groups.end(),[&](const auto& group) {
++        return std::all_of(group.begin(),group.end(),[&](auto* g) {
++          return correlated(*f->observation,*g->observation);
++        });
++      });
++      if(match==groups.end()) groups.push_back({f});
++      else match->push_back(f);
++    }
++    report.normal_groups+=groups.size();
++    for(const auto& group:groups) {
++      if(group.size()>1) report.normal_correlated+=group.size();
++      report.normal_max_group=std::max(report.normal_max_group,group.size());
++      // Average the angular information within a correlated patch. The
++      // original sigma is a noise floor; fitting uncertainty only adds to it.
++      for(auto* f:group) {
++        const double variance=f->observation->normal_variance;
++        if(!std::isfinite(variance) || variance<0) throw std::runtime_error("invalid plane normal variance");
++        f->sigma=std::sqrt(normalSigma*normalSigma+variance);
++        f->weight=1./group.size();
++        report.normal_effective+=f->weight*normalSigma*normalSigma/(f->sigma*f->sigma);
++      }
++    }
++  }
++}
++
++template<bool normals,bool distance=true> struct Survey {
+   Vec3 center,normal,ref;
+   Matrix axes;
++  double sigma=normalSigma;
+   template<class T> bool operator()(const T* q,const T* p,const T* z,T* r) const {
+     const Rotation<T> R(q);
+     const V<T> n=(axes.cast<T>()*V<T>(T(1),z[1],z[2])).normalized();
+-    const V<T> point=R*center.cast<T>()+Vector<T>(p)-ref.cast<T>();
+-    r[0]=(n.dot(point)-z[0])/T(.022);
++    if constexpr(distance) {
++      const V<T> point=R*center.cast<T>()+Vector<T>(p)-ref.cast<T>();
++      r[0]=(n.dot(point)-z[0])/T(.022);
++    }
+     if constexpr(normals) {
+-      Eigen::Map<V<T>> angle(r+1);
+-      angle=(R*normal.cast<T>()-n)/T(.039);
++      Eigen::Map<V<T>> angle(r+(distance?1:0));
++      angle=(R*normal.cast<T>()-n)/T(sigma);
+     }
+     return true;
+   }
+@@ -215,6 +272,7 @@
+   Report report;
+   const std::string variant=replay?replay->profile.variant:"";
+   const bool shared=variant=="C2",normals=variant!="C3n";
++  const bool guarded=replay && replay->profile.guarded();
+   std::string planes,images;
+   if(replay) {
+     initializeBiases(states,*replay);
+@@ -280,18 +338,30 @@
+   }
+   std::vector<Matrix> info(states.size(),Matrix::Zero());
+   std::vector<std::vector<ceres::ResidualBlockId>> local(states.size());
+-  for(auto& plane:bundle.planes) {
++  std::vector<std::vector<double>> angularScale(states.size());
++  // Reject repeated raw samples and orphan tracks before computing any
++  // group size. A rejected duplicate must never dilute retained weights.
++  std::vector<std::vector<PlaneFactor>> selected(bundle.planes.size());
++  for(size_t i=0;i<bundle.planes.size();i++) {
++    const auto& plane=bundle.planes[i];
+     if(plane.measurements.size()<2) continue;
++    std::vector<Support::Observation> observations;
++    for(const auto& m:plane.measurements) observations.push_back({m.index,&m.support});
++    for(auto id:support.independent(observations,2))
++      selected[i].push_back({&plane.measurements[id]});
++  }
++  if(guarded) weightNormals(selected,report);
++  for(size_t i=0;i<bundle.planes.size();i++) {
++    if(selected[i].empty()) continue;
++    auto& plane=bundle.planes[i];
+     Matrix axes;
+     axes.col(0)=plane.normal;
+     axes.col(1)=plane.normal.unitOrthogonal();
+     axes.col(2)=axes.col(0).cross(axes.col(1));
+-    std::vector<Support::Observation> observations;
+-    for(const auto& m:plane.measurements) observations.push_back({m.index,&m.support});
+-    for(auto id:support.independent(observations,2)) {
+-      auto& m=plane.measurements[id];
++    for(const auto& factor:selected[i]) {
++      const auto& m=*factor.observation;
+       auto& s=states.at(m.index);
+-      if(replay) observation(planes,&plane-bundle.planes.data(),m.index,m.support);
++      if(replay) observation(planes,i,m.index,m.support);
+       if(replay) for(auto& source:m.support) {
+         if(source.kind!=Source::Laser || source.index<0) throw std::runtime_error("plane source type");
+         auto& mask=report.laser_support[source.stamp];
+@@ -299,9 +369,9 @@
+         mask[source.index]=true;
+       }
+       ceres::CostFunction* cost;
+-      if(normals)
++      if(normals && !guarded)
+         cost=new ceres::AutoDiffCostFunction<Survey<true>,4,4,3,3>(
+-            new Survey<true>{m.center,m.normal,plane.origin,axes});
++            new Survey<true>{m.center,m.normal,plane.origin,axes,factor.sigma});
+       else
+         cost=new ceres::AutoDiffCostFunction<Survey<false>,1,4,3,3>(
+             new Survey<false>{m.center,m.normal,plane.origin,axes});
+@@ -309,6 +379,18 @@
+                                                s.p.data(),plane.correction.data()));
+       order->AddElementToGroup(plane.correction.data(),0);
+       local[m.index].push_back(blocks[1].back());
++      if(guarded) {
++        // Average robust costs, not raw residuals: multiplying sigma by
++        // sqrt(N) would move the Huber knee and change the range weights.
++        auto* angle=new ceres::AutoDiffCostFunction<Survey<true,false>,3,4,3,3>(
++            new Survey<true,false>{m.center,m.normal,plane.origin,axes,factor.sigma});
++        auto* loss=new ceres::ScaledLoss(new ceres::HuberLoss(2.5),factor.weight,ceres::TAKE_OWNERSHIP);
++        blocks[1].push_back(graph.AddResidualBlock(angle,loss,s.q.coeffs().data(),
++                                                 s.p.data(),plane.correction.data()));
++        local[m.index].push_back(blocks[1].back());
++        angularScale[m.index].push_back(factor.sigma/normalSigma);
++      }
++      ++report.plane;
+       info[m.index]+=plane.normal*plane.normal.transpose();
+     }
+   }
+@@ -334,7 +416,7 @@
+     }
+   }
+   report.duplicates.insert(report.duplicates.end(),support.conflicts().begin(),support.conflicts().end());
+-  report.inertial=states.size()-1; report.plane=blocks[1].size(); report.vision=blocks[2].size();
++  report.inertial=states.size()-1; report.vision=blocks[2].size();
+   report.normal=normals?report.plane:0;
+   if(replay) {
+     report.plane_sha256=sha256Bytes(planes);
+@@ -363,7 +445,6 @@
+     return result;
+   };
+   report.initial=cost();
+-  const bool guarded=replay && replay->profile.guarded();
+   std::vector<State> reference,before;
+   std::vector<Vec3> old_planes,old_tracks;
+   if(guarded) {
+@@ -430,15 +511,28 @@
+   // Post-fit acceptance uses unrobustified whitened residuals and an
+   // independent full-rank normal matrix. Damping is never counted as support.
+   for(size_t i=0;i<states.size();i++) {
+-    if(local[i].size()<10) continue;
++    const size_t observations=guarded?angularScale[i].size():local[i].size();
++    if(observations<10) continue;
+     auto lambda=Eigen::SelfAdjointEigenSolver<Matrix>(info[i]).eigenvalues().eval();
+     if(lambda[0]<.015*lambda[2]) continue;
+     ceres::Problem::EvaluateOptions opts;
+     opts.apply_loss_function=false;
+     opts.residual_blocks=local[i];
+     double sum;
+-    if(graph.Evaluate(opts,&sum,nullptr,nullptr,nullptr) && sum<4.*local[i].size())
+-      report.trusted.insert(states[i].stamp);
++    std::vector<double> residuals;
++    if(!graph.Evaluate(opts,&sum,guarded?&residuals:nullptr,nullptr,nullptr)) continue;
++    if(guarded) {
++      // Weighting changes optimization only. Test export quality at the
++      // original angular noise floor even when the fit discounted a patch.
++      if(residuals.size()!=4*angularScale[i].size())
++        throw std::runtime_error("plane quality residual count");
++      sum=0.;
++      for(size_t j=0;j<residuals.size();j++) {
++        const double r=j%4?residuals[j]*angularScale[i][j/4]:residuals[j];
++        sum+=.5*r*r;
++      }
++    }
++    if(sum<4.*observations) report.trusted.insert(states[i].stamp);
+   }
+   return report;
+ }
+--- a/src/sa_livo/tests/directional_evidence.h
++++ b/src/sa_livo/tests/directional_evidence.h
+@@ -3,6 +3,7 @@
+ #include "localization_fixture.h"
+ #include "map_evidence.h"
+ #include <opencv2/features2d.hpp>
++#include <fstream>
+ 
+ namespace sa_localization {
+ struct EvidenceFixture {
+@@ -37,14 +38,14 @@
+   auto map=std::make_shared<MapEvidence>();
+   const auto pose=fixture::truth(),other=opposite(pose);
+   for(int i=0;i<12;++i) {
+-    map->addRay(pose.translation(),pose*endpoint(i));
++    map->addRay(pose.translation(),pose*endpoint(i),1,i);
+     if(!covered)continue;
+-    if(symmetric)map->addRay(other.translation(),other*endpoint(i));
++    if(symmetric)map->addRay(other.translation(),other*endpoint(i),2,i);
+     else {
+       // Two distinct origins see the same early terminator.
+       const Vec hit=other*(endpoint(i)*.73);
+-      map->addRay(other.translation(),hit);
+-      map->addRay(other.translation()+Vec(.13,0.,0.),hit);
++      map->addRay(other.translation(),hit,2,i);
++      map->addRay(other.translation()+Vec(.13,0.,0.),hit,3,i);
+     }
+   }
+   return map;
+@@ -263,3 +264,91 @@
+     REQUIRE(manager.hypotheses()==(mode==NewPlace?3:(mode==Conflict || mode==ContradictoryPairs)?2:1));
+   }
+ }
++
++inline void EmptySearchVisualRecall() {
++  using namespace directional_test;
++  auto cfg=fixture::config();
++  cfg.multi_hypothesis_en=cfg.direction_check_en=cfg.cross_view_en=true;
++  auto camera=std::make_shared<QueryCamera>();
++  camera->width=320;camera->height=240;camera->focal=160.;
++  camera->ray=[](const Eigen::Vector2d& p){return Vec((p.x()-160.)/160.,(p.y()-120.)/160.,1.);};
++  camera->project=[](const Vec& p){return Eigen::Vector2d(160.+160.*p.x()/p.z(),120.+160.*p.y()/p.z());};
++  cfg.query_camera=camera;
++  auto data=scene();
++  cv::Mat image(240,320,CV_8U),descriptors;
++  data->visual_mask=cv::Mat(image.size(),CV_8U,cv::Scalar(255));
++  cv::RNG(53).fill(image,cv::RNG::UNIFORM,0,256);
++  std::vector<cv::KeyPoint> keys;
++  auto detector=cv::ORB::create(1200);
++  detector->setFastThreshold(10);
++  detector->detectAndCompute(image,data->visual_mask,keys,descriptors);
++  REQUIRE(keys.size()>=250);
++  const auto anchor=fixture::truth();
++  for(size_t i=0;i<250;++i) {
++    VisualLandmark lm;
++    lm.camera_position=anchor.translation();
++    lm.position=anchor*((4.+(i%7)*.5)*camera->ray({keys[i].pt.x,keys[i].pt.y}));
++    std::copy_n(descriptors.ptr<uint8_t>(i),32,lm.descriptor.begin());
++    data->addView(1,i,lm);
++    lm.camera_position+=Vec(.24,0.,0.);
++    data->addView(2,i,lm);
++  }
++  const auto out=fixture::output("empty_search_visual");
++  cfg.map_path=(out/"observable.pcd").string();
++  cfg.metadata_path=cfg.map_path+".yaml";
++  std::filesystem::copy_file(fixture::directory()/"observable.pcd",cfg.map_path);
++  std::filesystem::copy_file(fixture::directory()/"observable.pcd.yaml",cfg.metadata_path);
++  std::ofstream(out/"optimized_trajectory.tum")<<"poses";
++  std::ofstream(out/"offline_summary.yaml")<<"sources";
++  cfg.map_index_path=(out/"geometry.index").string();
++  cfg.evidence_path=(out/"verified.bin").string();
++  fixture::map()->writeIndex(cfg.map_index_path);
++  data->save(cfg,cfg.evidence_path);
++  cfg.evidence_sha256=data->digest(cfg.evidence_path);
++  const auto map=PriorMapManager::load(cfg);
++  const auto source=fixture::cloud("query");
++  enum Case { Complete, Incomplete, NoSecondImage, NoRays, Disabled };
++  for(auto mode:{Complete,Incomplete,NoSecondImage,NoRays,Disabled}) {
++    cfg.cross_view_en=mode!=Disabled;
++    RelocalizationManager manager(cfg,map,Eigen::Matrix3d::Identity(),
++      [mode](const auto&,const auto&,const auto&) {
++        MatchResult r;r.search_complete=mode!=Incomplete;r.reason="empty search";return r;
++      });
++    fixture::launch(manager,source);
++    fixture::await([&]{manager.poll();return !manager.workerBusy();});
++    REQUIRE(!manager.valid() && manager.hypotheses()==0);
++    if(mode==Incomplete || mode==Disabled) {
++      REQUIRE(manager.state()!=State::VERIFYING);
++      continue;
++    }
++    REQUIRE(manager.state()==State::VERIFYING);
++    const double t=manager.processedStamp();
++    auto first=packet(t+.1,source);
++    for(int j=1;j<=(mode==NoSecondImage?1:2);++j) {
++      QueryImage im;
++      im.stamp=t+.03*j;im.header_ns=std::llround(im.stamp*1.e9);
++      im.session=manager.querySession();im.model=camera;im.calibration_id=cfg.calibration_id;
++      im.pixels=std::make_shared<const cv::Mat>(image+j);
++      first.images.push_back(im);
++    }
++    if(mode==NoRays)first.independent.clear();
++    REQUIRE(!manager.ingest(first));
++    if(mode==NoSecondImage) {
++      REQUIRE(manager.state()!=State::VERIFYING && manager.hypotheses()==0);
++      continue;
++    }
++    REQUIRE(manager.hypotheses()==1 && !manager.valid());
++    REQUIRE(EvidenceFixture::evidence(manager).front().visual==VisualVote::Support);
++    auto next=packet(t+.2,source);
++    if(mode==NoRays)next.independent.clear();
++    REQUIRE(!manager.ingest(next));
++    if(mode==NoRays) {
++      REQUIRE(manager.reason().find("independent evidence")!=std::string::npos);
++      continue;
++    }
++    REQUIRE(manager.reason().find("independent scans")!=std::string::npos);
++    REQUIRE(!manager.ingest(packet(t+.3,source)));
++    REQUIRE(manager.ingest(packet(t+.4,source)));
++    REQUIRE((manager.recovery().match.T_map_lidar.translation()-anchor.translation()).norm()<.05);
++  }
++}
+--- a/src/sa_livo/tests/loop_pipeline_test.cpp
++++ b/src/sa_livo/tests/loop_pipeline_test.cpp
+@@ -893,6 +893,8 @@
+     {"CoupledNullMode",offline_test::CoupledNullMode},
+     {"ReleaseSupportedMotion",offline_test::ReleaseSupportedMotion},
+     {"CrossWindowSupport",offline_test::CrossWindowSupport},
++    {"IndependentNormals",offline_test::IndependentNormals},
++    {"TrustedNormals",offline_test::TrustedNormals},
+     {"UniqueObservationSupport",offline_test::UniqueObservationSupport},
+     {"RejectBrokenIntervals",offline_test::RejectBrokenIntervals},
+     {"NoLoopJointRecovery",offline_test::NoLoopJointRecovery},
+--- a/src/sa_livo/tests/ncd_search_trace_test.cpp
++++ b/src/sa_livo/tests/ncd_search_trace_test.cpp
+@@ -4,6 +4,75 @@
+ 
+ using namespace sa_localization;
+ namespace {
++// Spinning LiDAR sees only a narrow band of the walls at each range.
++// The map observes the walls down to a lower level at both locations.
++void SparseWallCoverage() {
++  Cloud query, scene;
++  auto point=[&](float x,float y,float z,bool query_visible,bool missing=false) {
++    if(query_visible) query.push_back(pcl::PointXYZ(x,y,z));
++    for(float center:{-18.f,18.f}) {
++      if(center>0.f && missing)continue;
++      scene.push_back(pcl::PointXYZ(x+center,y-1.f,z+.8f));
++    }
++  };
++  for(int i=0;i<=96;++i) for(int j=0;j<=24;++j) {
++    const float z=-1.8f+.15f*j;
++    point(-7.2f+i*.15f,-2.f,z,j>=10 && j<=16,i>=72);
++    if(i<64) point(-7.2f+i*.15f,2.f,z,j>=10 && j<=16,i<16);
++    if(i<27) point(-7.2f,-2.f+i*.15f,z,j>=10 && j<=16);
++    if(i<23) point(2.4f,2.f+i*.15f,z,j>=10 && j<=16);
++  }
++  for(int i=0;i<68;++i)for(int j=0;j<17;++j)
++    point(-5.4f+.15f*i,-1.2f+.15f*j,-1.2f,true);
++  auto cfg=fixture::config();
++  cfg.gravity_search=cfg.multi_hypothesis_en=cfg.direction_check_en=true;
++  PriorMapManager map(cfg,fixture::map()->metadata(),scene);
++  KissRelocalizer matcher(cfg);
++  SearchTrace trace;
++  std::atomic<bool> cancel{false};
++  auto fit=matcher.matchTraced(query,map,Eigen::Vector3d(0,0,-1),cancel,nullptr,&trace);
++  REQUIRE(trace.complete && fit.search_complete);
++  for(double center:{-18.,18.}) {
++    const Eigen::Vector3d expected(center,-1.,.8);
++    REQUIRE(std::any_of(trace.proposals.begin(),trace.proposals.end(),[&](const auto& p){
++      return p.job==-1 && !p.opposite && (p.seed.translation()-expected).norm()<.5 &&
++             p.fit.success && (p.fit.T_map_lidar.translation()-expected).norm()<.2;
++    }));
++  }
++  REQUIRE(!fit.success && fit.candidates.size()>=2);
++  SearchPlan force;
++  force.proposal_axis=-Eigen::Vector3d::UnitZ();
++  auto suggested=matcher.matchPlanned(query,map,Eigen::Vector3d::Zero(),cancel,nullptr,force,&trace);
++  REQUIRE(suggested.gravity_status.find("specific force")!=std::string::npos);
++  REQUIRE(!trace.work.empty() && trace.complete && suggested.search_complete);
++  REQUIRE(!suggested.success && suggested.candidates.size()>=2);
++  REQUIRE(std::any_of(trace.proposals.begin(),trace.proposals.end(),[](const auto& seed) {
++    return seed.job==-1 && !seed.opposite && seed.fit.success;
++  }));
++  // Do not promote the first place when the other planned direction can no
++  // longer be evaluated. Logging must not change this result.
++  SearchPlan limited;
++  limited.max_direction_trials=1;
++  for(auto* record:{&trace,static_cast<SearchTrace*>(nullptr)}) {
++    auto cut=matcher.matchPlanned(query,map,Eigen::Vector3d(0,0,-1),cancel,nullptr,limited,record);
++    REQUIRE(!cut.success && !cut.search_complete && cut.candidates.empty());
++    REQUIRE(cut.reason=="gravity proposals truncated");
++    if(record)REQUIRE(!record->complete && record->proposals.size()==1);
++  }
++  // The legacy single-solution search has a 12-peak ceiling. A directional
++  // search must actually try the allowed hypotheses before reporting overflow.
++  Cloud repeated;
++  for(int i=0;i<15;++i)for(auto p:query) {
++    p.x+=21.f*i;
++    repeated.push_back(p);
++  }
++  PriorMapManager many(cfg,fixture::map()->metadata(),repeated);
++  limited.max_direction_trials=13;
++  auto overflow=matcher.matchPlanned(query,many,Eigen::Vector3d(0,0,-1),cancel,nullptr,limited,&trace);
++  REQUIRE(!overflow.success && !overflow.search_complete);
++  REQUIRE(trace.proposals.size()==13);
++}
++
+ void OppositeHeadingCoverage() {
+   auto cfg=fixture::config();
+   cfg.direction_check_en=cfg.multi_hypothesis_en=true;
+@@ -329,5 +398,6 @@
+ }
+ int main(int argc,char** argv) {
+   return test_support::run(argc,argv,{
++    {"SparseWallCoverage",SparseWallCoverage},
+     {"OppositeHeadingCoverage",OppositeHeadingCoverage},{"DuplicateSeedsRetainPlaceScore",duplicateSeedsRetainPlaceScore},{"residual_cache_preserves_all_logical_jobs",residual_cache_preserves_all_logical_jobs},{"bounded_pruning_requires_full_pose_domain",bounded_pruning_requires_full_pose_domain},{"incomplete_search_with_and_without_trace",incomplete_search_with_and_without_trace},{"StageDeadline",stageDeadline},{"ResidualLimits",residualLimits},{"SecondTileTimeout",cutoffInSecondTile},{"HiddenInResidual",hiddenInResidual},{"SparseWideMapKeepsAllPlaces",sparseWideMapKeepsAllPlaces},{"TranslatedMapAndCompetingPlaces",translatedMapAndCompetingPlaces}});
+ }
+--- a/src/sa_livo/tests/offline_contract.h
++++ b/src/sa_livo/tests/offline_contract.h
+@@ -408,4 +408,110 @@
+     REQUIRE(local.converged && local.loops==0 && bad.planes.size()==count);
+   }
+ }
+-} // namespace offline_test
++
++// Fold multiple samplings of the same finite patch into one angular
++// observation per time. Repeated distance samples retain their own weight.
++inline void IndependentNormals() {
++  auto survey=[](size_t copies,double tilt,double offset,bool reversed,
++                 double lateral=0.,double variance=0.,const std::string& variant="C5",double range=0.) {
++    Recording r;
++    r.origin.count=50;
++    r.origin.last=990000000;
++    r.profile.variant=variant;
++    Bundle b;
++    for(int i=0;i<=120;i++)
++      r.imu.push_back({1000000000LL+i*10000000LL,Vec3::Zero(),-r.rig.gravity});
++    for(int i=0;i<4;i++) {
++      State s;
++      s.stamp=1000000000LL+i*400000000LL;
++      b.states.push_back(s);
++    }
++    r.frames=b.states;
++    for(size_t k=0;k<copies;k++) {
++      const Vec3 center=Vec3(4.+k*offset,k*lateral,0);
++      const Vec3 normal=(reversed && (k%2)?-1.:1.)*Vec3::UnitX();
++      Plane p{center,normal,{}};
++      for(size_t i=0;i<b.states.size();i++) {
++        const Vec3 observed=Quat(Eigen::AngleAxisd(i%2?tilt:-tilt,Vec3::UnitZ()))*normal;
++        PlaneObservation m{i,center+range*normal,observed,{}};
++        m.radius=.15; m.extent=.4; m.normal_variance=variance;
++        for(int j=0;j<12;j++) m.support.push_back({Source::Laser,b.states[i].stamp,int64_t(12*k+j)});
++        p.measurements.push_back(m);
++      }
++      b.planes.push_back(p);
++    }
++    return solve(b,r,120);
++  };
++  const auto one=survey(1,.01,0.,false);
++  const auto same=survey(3,.01,0.,true,.2);
++  const auto separate=survey(2,.01,.4,false);
++  const auto distant=survey(2,.01,0.,true,1.2);
++  const auto uncertain=survey(1,.01,0.,false,0.,.039*.039,"C4");
++  const auto legacy=survey(3,.01,0.,true,.2,0.,"C1");
++  REQUIRE(one.initial[1]>.1 && same.plane==3*one.plane);
++  REQUIRE(same.normal_groups==4 && same.normal_correlated==12 && same.normal_max_group==3);
++  REQUIRE(std::abs(same.normal_effective-4.)<1.e-8);
++  REQUIRE(std::abs(same.initial[1]-one.initial[1])<1.e-8);
++  REQUIRE(std::abs(separate.initial[1]-2*one.initial[1])<1.e-8);
++  REQUIRE(std::abs(distant.initial[1]-2*one.initial[1])<1.e-8);
++  REQUIRE(std::abs(uncertain.initial[1]-.5*one.initial[1])<1.e-8);
++  REQUIRE(std::abs(legacy.initial[1]-3*one.initial[1])<1.e-8);
++  expectBad([&]{survey(1,.01,0.,false,0.,-1.);});
++  // A 4 sigma outlier costs 6.875 with Huber(2.5). Averaging must
++  // happen outside that loss, also for the robust Schur projection.
++  const double outlier=2.*std::asin(2.*.039);
++  const auto farOne=survey(1,outlier,0.,false);
++  const auto farFour=survey(4,outlier,0.,false);
++  const auto withRange=survey(4,outlier,0.,false,0.,0.,"C5",.022);
++  REQUIRE(farFour.plane==16 && farFour.normal==16);
++  REQUIRE(std::abs(farOne.initial[1]-4.*6.875)<1.e-8);
++  REQUIRE(std::abs(farFour.initial[1]-farOne.initial[1])<1.e-8);
++  REQUIRE(std::abs(withRange.initial[1]-farFour.initial[1]-16.*.5)<1.e-8);
++  const double rangeTrace=3.*std::pow(.20/.022,2);
++  REQUIRE(std::abs(farFour.windows[0].trace[1]-farOne.windows[0].trace[1]-3.*rangeTrace)<1.e-6);
++  // Static, head-on patches have exactly 1 range and 2 normal tangents.
++  // Marginalizing each fixed landmark removes one common mode per axis.
++  const auto exact=survey(3,0.,0.,true);
++  const auto sq=[](double x){return x*x;};
++  const double trace=3.*(3.*sq(.20/.022)+2.*sq(.02/.039));
++  REQUIRE(exact.windows.size()==1 && std::abs(exact.windows[0].trace[1]-trace)<1.e-6);
++}
++} // namespace offline_test
++namespace offline_test {
++inline void TrustedNormals() {
++  // Two independent angular biases per axis, each observed twice in
++  // adjacent cells. The alternating signs balance the fit at every frame.
++  auto survey=[](double tilt) {
++    Recording r;
++    r.origin.count=50; r.origin.last=990000000;
++    r.profile.variant="C5";
++    Bundle b;
++    for(int i=0;i<=120;i++)
++      r.imu.push_back({1000000000LL+i*10000000LL,Vec3::Zero(),-r.rig.gravity});
++    for(int i=0;i<4;i++) {
++      State s;
++      s.stamp=1000000000LL+i*400000000LL;
++      b.states.push_back(s);
++    }
++    r.frames=b.states;
++    for(int j=0;j<12;j++) {
++      const Vec3 normal=Vec3::Unit(j/4),center=4.*normal;
++      Plane p{center,normal,{}};
++      for(size_t i=0;i<b.states.size();i++) {
++        const auto angle=(i+j/2)%2?tilt:-tilt;
++        const Vec3 observed=Quat(Eigen::AngleAxisd(angle,normal.unitOrthogonal()))*normal;
++        PlaneObservation m{i,center,observed,{}};
++        m.radius=.15; m.extent=.4;
++        for(int k=0;k<12;k++) m.support.push_back({Source::Laser,b.states[i].stamp,12*j+k});
++        p.measurements.push_back(m);
++      }
++      b.planes.push_back(p);
++    }
++    return solve(b,r,120);
++  };
++  REQUIRE(survey(.01).trusted.size()==4);
++  const auto biased=survey(.13);
++  REQUIRE(biased.normal_max_group==2 && biased.normal_groups==24);
++  REQUIRE(biased.trusted.empty());
++}
++} // namespace offline_test
+--- a/src/sa_livo/tests/relocalization_lifecycle_test.cpp
++++ b/src/sa_livo/tests/relocalization_lifecycle_test.cpp
+@@ -277,6 +277,52 @@
+   }
+   return p;
+ }
++void MovingGravityWindow() {
++  // Constant world acceleration and yaw acceleration. A few mm of periodic
++  // range jitter make a three-frame second difference unreliable.
++  const auto world=fixture::cloud("query");
++  const Eigen::Vector3d down=Eigen::Vector3d(.14,-.16,-1.).normalized();
++  for(int scenario=0;scenario<3;++scenario) {
++    auto cfg=fixture::config();
++    cfg.motion_query=cfg.multi_hypothesis_en=cfg.gravity_search=true;
++    if(scenario==2) {cfg.stationary_frames=3;cfg.stationary_seconds=.3;}
++    Eigen::Vector3d submitted=Eigen::Vector3d::Constant(42.);
++    RelocalizationManager manager(cfg,fixture::map(),Eigen::Matrix3d::Identity(),
++        [&](const auto&,const auto& g,const auto&) {
++          submitted=g;
++          MatchResult r;r.search_complete=r.success=true;r.T_map_lidar=fixture::truth();
++          return r;
++        });
++    for(int i=0;i<15 && manager.state()!=State::RELOCALIZING;++i) {
++      auto p=movingScan(i,world);
++      p.imu_to_lidar=Eigen::Vector3d(.12,-.05,.04);
++      p.acc_bias=Eigen::Vector3d(.08,-.04,.03);
++      for(auto& a:p.imu) {
++        const double s=a.stamp-10.;
++        const Eigen::AngleAxisd back(-.23*s-.22*s*s,Eigen::Vector3d::UnitZ());
++        const auto w=a.gyro;
++        const Eigen::Vector3d alpha(0.,0.,.44);
++        a.acceleration=back*(Eigen::Vector3d(1.1,0.,0.)-(scenario==1?5.:9.81)*down)
++          -alpha.cross(p.imu_to_lidar)-w.cross(w.cross(p.imu_to_lidar))+p.acc_bias;
++      }
++      for(auto& pt:p.cloud)pt.z+=i%2?.007f:-.007f;
++      REQUIRE(!manager.ingest(p));
++    }
++    REQUIRE(manager.state()==State::RELOCALIZING);
++    fixture::await([&]{manager.poll();return !manager.workerBusy();});
++    REQUIRE(manager.state()==State::VERIFYING);
++    if(scenario==0) {
++      REQUIRE(manager.localMotion().gravityReliable());
++      REQUIRE(std::abs(submitted.norm()-1.)<1.e-6);
++      REQUIRE((submitted-down).norm()<.035);
++    } else {
++      REQUIRE(!manager.localMotion().gravityReliable());
++      REQUIRE(submitted.isZero());
++    }
++    manager.clockReset();
++    REQUIRE(!manager.localMotion().gravityReliable());
++  }
++}
+ void MovingQueryContinuity() {
+   auto cfg=fixture::config();cfg.motion_query=true;cfg.multi_hypothesis_en=true;
+   cfg.stationary_seconds=.32;cfg.stationary_frames=3;
+@@ -585,6 +631,7 @@
+     {"TwoFreshScansAfterDecision",TwoFreshScansAfterDecision},
+     {"CancelStaleVerifier",CancelStaleVerifier},
+     {"OneClusterStillPending",OneClusterStillPending},
++    {"MovingGravityWindow",MovingGravityWindow},
+     {"MovingQueryContinuity",MovingQueryContinuity},
+     {"IndependentVerificationAfterSelection",IndependentVerificationAfterSelection},
+     {"StaticImuGap",stationaryGap},
+--- a/src/sa_livo/tests/relocalization_pipeline_test.cpp
++++ b/src/sa_livo/tests/relocalization_pipeline_test.cpp
+@@ -1,4 +1,5 @@
+ #include "directional_evidence.h"
++#include "verified_visual_test.h"
+ #include "localization_fixture.h"
+ #include "map_evidence.h"
+ #include "ncd_search_trace.h"
+@@ -186,6 +187,67 @@
+   auto loaded=PriorMapManager::load(cfg);
+   REQUIRE(loaded->evidence()->size()==1);
+   REQUIRE(loaded->evidence()->landmarks.size()==1);
++  REQUIRE(loaded->evidence()->visual_mask.empty());
++  // Rebuild a verified catalogue. Only one neighbourhood contains the
++  // query features, and both descriptors of a track may vote only once.
++  auto stereo=cfg;
++  stereo.evidence_path=(out/"verified.bin").string();
++  MapEvidence bundle;
++  bundle.addRay({0,0,0},{6,0,0},12,9);
++  bundle.visual_mask=cv::Mat(240,320,CV_8UC1,cv::Scalar(255));
++  bundle.visual_mask.at<uchar>(100,100)=0;
++  cv::Mat features(80,32,CV_8UC1);
++  cv::RNG(42).fill(features,cv::RNG::UNIFORM,0,256);
++  for(int i=0;i<features.rows;++i) {
++    VisualLandmark landmark;
++    landmark.camera_position.x()=i<40?0.:40.;
++    landmark.position=landmark.camera_position+Eigen::Vector3d(.15*i,0.,5.);
++    std::copy_n(features.ptr<uint8_t>(i),32,landmark.descriptor.begin());
++    bundle.addView(30+i/40,i,landmark);
++    landmark.camera_position.x()+=.2;
++    bundle.addView(40+i/40,i,landmark);
++  }
++  bundle.save(stereo,stereo.evidence_path);
++  stereo.evidence_sha256=MapEvidence::digest(stereo.evidence_path);
++  auto restored=MapEvidence::load(stereo);
++  REQUIRE(cv::countNonZero(restored->visual_mask!=bundle.visual_mask)==0);
++  for(int j=0;j<2;++j) {
++    auto chosen=restored->retrieve(features.rowRange(40*j,40*j+40));
++    REQUIRE(chosen.size()==40);
++    for(const auto& row:chosen)REQUIRE(std::abs(row.camera_position.x()-40.*j)<.5);
++  }
++  // Equal place votes from different points or duplicated patterns in
++  // distant places must not be decided by insertion order.
++  REQUIRE(restored->retrieve(features).empty());
++  // Three unique matches can nominate a neighbourhood but the remaining
++  // 37 cross-place ties must not count again as local PnP correspondences.
++  for(int j=6;j<80;++j)bundle.landmarks[j+80].descriptor=bundle.landmarks[j].descriptor;
++  stereo.evidence_path=(out/"partial_duplicate.bin").string();
++  bundle.save(stereo,stereo.evidence_path);
++  stereo.evidence_sha256=MapEvidence::digest(stereo.evidence_path);
++  auto mixed=MapEvidence::load(stereo);
++  REQUIRE(mixed->retrieve(features.rowRange(0,40)).size()<=3);
++  for(int reverse=0;reverse<2;++reverse) {
++    for(int j=0;j<80;++j) {
++      auto& first=bundle.landmarks[j];
++      auto& other=bundle.landmarks[j+80];
++      other.descriptor=first.descriptor;
++      if(reverse) {
++        std::swap(first.camera_position,other.camera_position);
++        std::swap(first.position,other.position);
++      }
++    }
++    stereo.evidence_path=(out/("ambiguous"+std::to_string(reverse)+".bin")).string();
++    bundle.save(stereo,stereo.evidence_path);
++    stereo.evidence_sha256=MapEvidence::digest(stereo.evidence_path);
++    auto tied=MapEvidence::load(stereo);
++    REQUIRE(tied->retrieve(features.rowRange(0,40)).empty());
++  }
++  bundle.landmarks.back().position.x()+=.30;
++  stereo.evidence_path=(out/"inconsistent.bin").string();
++  bundle.save(stereo,stereo.evidence_path);
++  stereo.evidence_sha256=MapEvidence::digest(stereo.evidence_path);
++  rejects([&]{MapEvidence::load(stereo);});
+   std::ofstream(out/"optimized_trajectory.tum",std::ios::app)<<"extra";
+   rejects([&]{PriorMapManager::load(cfg);});
+   std::ofstream(out/"optimized_trajectory.tum")<<"pose\n";
+@@ -205,6 +267,25 @@
+   x.addRay({0,0,0},{5,0,0},10,4);
+   x.addRay({0,0,0},{5,0,0},10,4);
+   REQUIRE(x.size()==1);
++  REQUIRE(x.touchesSurface({5.1,0,0}));
++  REQUIRE(!x.touchesSurface({5.3,0,0}));
++  REQUIRE(!x.touchesSurface({3.,0,0}));
++  for(bool reverse:{false,true}) {
++    MapEvidence mixed;
++    mixed.addRay({0,0,0},{reverse?5.24:5.01,0,0},100,0);
++    mixed.addRay({0,0,0},{reverse?5.01:5.24,0,0},101,0);
++    REQUIRE(mixed.touchesSurface({5.01,0,0}));
++    REQUIRE(mixed.touchesSurface({5.24,0,0}));
++    REQUIRE(!mixed.touchesSurface({5.45,0,0}));
++  }
++  MapEvidence distant;
++  distant.addRay({0,0,0},{31.,0,0},12,1);
++  REQUIRE(!distant.touchesSurface({31.,0,0}));
++  distant.addRay({26.,0,0},{31.,0,0},13,1);
++  REQUIRE(distant.touchesSurface({31.,0,0}));
++  distant.addRay({0.,0,0},{38.,0,0},14,1);
++  distant.addRay({0.,0,0},{39.,0,0},15,1);
++  REQUIRE(distant.touchesSurface({31.,0,0}));
+   REQUIRE(x.probe({0,0,0},{5,0,0},.25)==RayVote::Support);
+   REQUIRE(x.probe({0,0,0},{7,0,0},.25)==RayVote::Unknown);
+   REQUIRE(x.probe({6,0,0},{7,0,0},.25)==RayVote::Unknown);
+@@ -435,6 +516,8 @@
+   return test_support::run(argc,argv,{
+     {"AmbiguityAndUnknownEvidence",AmbiguityAndUnknownEvidence},
+     {"RangeAndViewConsistency",RangeAndViewConsistency},{"IndependentVisualVotes",IndependentVisualVotes},
++    {"EmptySearchVisualRecall",EmptySearchVisualRecall},
++    {"VerifiedStereoGeometry",VerifiedStereoGeometry},{"MovingCameraMask",MovingCameraMask},
+     {"BoundEvidenceAsset",BoundEvidenceAsset},{"VisibilityProvenance",VisibilityProvenance},
+     {"CheckImmutableMapAssets",checkImmutableMapAssets},
+     {"complete_unique_and_ambiguous_places",complete_unique_and_ambiguous_places},{"KnownPoseRealRecovery",knownPose}, {"AmbiguousAndUnobservableRejected",ambiguous},
+--- /dev/null
++++ b/src/sa_livo/tests/verified_visual_test.h
+@@ -0,0 +1,71 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#pragma once
++#include "verified_visual.h"
++
++inline void VerifiedStereoGeometry() {
++  using namespace sa_localization::visual;
++  Camera first{Eigen::Isometry3d::Identity(),{300.,270.},{320.,240.}};
++  Camera second=first;
++  second.world_camera.translation().x()=.5;
++  const cv::Point2f a(380,267),b(350,267);
++  const Eigen::Vector3d truth(1.,.5,5.);
++  Eigen::Vector3d point;
++  REQUIRE(triangulate(first,a,second,b,point));
++  REQUIRE((point-truth).norm()<1.e-8);
++  REQUIRE(!triangulate(first,a,first,b,point));
++  REQUIRE(!triangulate(first,a,second,a,point));
++  REQUIRE(!triangulate(first,b,second,a,point));
++  REQUIRE(!triangulate(first,a,second,{350,280},point));
++  second.world_camera.translation().x()=.09;
++  REQUIRE(!triangulate(first,a,second,b,point));
++  // An immediately preceding camera moves only .11 m. At 10 m it
++  // supplies too little parallax, but an older camera resolves depth.
++  std::vector<Camera> previous(5,first);
++  previous[4].world_camera.translation().x()=.11;
++  previous[3].world_camera.translation().x()=.4;
++  previous[2].world_camera.translation().x()=.7;
++  previous[1].world_camera.translation().x()=1.;
++  previous[0].world_camera.translation().x()=1.5;
++  size_t attempts=0,valid=0;
++  visitBaselines(previous,first.world_camera.translation(),
++      [](const Camera& c){return c.world_camera.translation().eval();},
++      [&](const Camera& c) {
++        ++attempts;
++        cv::Point2f uv(320.-30.*c.world_camera.translation().x(),240.);
++        if(triangulate(first,{320.,240.},c,uv,point)) {
++          REQUIRE((point-Eigen::Vector3d(0.,0.,10.)).norm()<1.e-4);
++          ++valid;
++        }
++      });
++  REQUIRE(attempts==3 && valid==2);
++  first.world_camera.linear()=Eigen::AngleAxisd(.62,Eigen::Vector3d::UnitZ()).toRotationMatrix();
++  first.world_camera.translation()=Eigen::Vector3d(100.,-20.,5.);
++  second=first;
++  second.world_camera.translate(Eigen::Vector3d(.5,0.,0.));
++  REQUIRE(triangulate(first,a,second,b,point));
++  REQUIRE((point-first.world_camera*truth).norm()<1.e-8);
++}
++
++inline void MovingCameraMask() {
++  using namespace sa_localization::visual;
++  cv::Mat original(240,320,CV_8U,cv::Scalar(255));
++  original.at<uchar>(20,20)=0;
++  OcclusionMask observations(original);
++  for(int i=0;i<12;++i) {
++    REQUIRE(observations.sample({2.*i,0,0}));
++    REQUIRE(!observations.sample({2.*i+.1,0,0}));
++    observations.record({cv::KeyPoint(80,180,31),cv::KeyPoint(25+20*i,60,31)});
++    if(i==6) REQUIRE(cv::countNonZero(observations.mask()!=original)==0);
++  }
++  auto mask=observations.mask();
++  REQUIRE(!mask.at<uchar>(180,80) && !mask.at<uchar>(20,20));
++  REQUIRE(mask.at<uchar>(60,25) && original.at<uchar>(180,80));
++  OcclusionMask excessive(original);
++  std::vector<cv::KeyPoint> dense;
++  for(int x=0;x<320;x+=15)for(int y=0;y<240;y+=15)dense.emplace_back(x,y,31);
++  for(int i=0;i<10;++i) {
++    REQUIRE(excessive.sample({2.*i,0,0}));
++    excessive.record(dense);
++  }
++  REQUIRE(cv::countNonZero(excessive.mask()!=original)==0);
++}
+--- a/src/sa_livo/tools/build_map_index.cpp
++++ b/src/sa_livo/tools/build_map_index.cpp
+@@ -4,6 +4,7 @@
+ #include "offline_clock.h"
+ #include "localization.h"
+ #include "map_evidence.h"
++#include "verified_visual.h"
+ #include <opencv2/features2d.hpp>
+ #include <yaml-cpp/yaml.h>
+ #include <fstream>
+@@ -12,7 +13,7 @@
+ 
+ using namespace sa_offline;
+ namespace {
+-std::vector<sa_localization::VisualLandmark> landmarks(const Recording& r,const Path& dir,sa_localization::MapEvidence* evidence) {
++std::vector<sa_localization::VisualLandmark> landmarks(const Recording& r,const Path& dir) {
+   std::ifstream keys(dir/"keyframes.csv"), tracks(dir/"tracks.csv");
+   std::string line;
+   std::map<Time,Vec3> centers;
+@@ -25,7 +26,7 @@
+       throw std::runtime_error("malformed offline keyframe");
+     centers[t]=p+q*r.rig.camera_imu.inverse().translation();
+   }
+-  struct Sample {cv::Point2f pixel;Vec3 world;Time id;};
++  struct Sample {cv::Point2f pixel;Vec3 world;};
+   std::map<Time,std::vector<Sample>> samples;
+   std::getline(tracks,line);
+   while(std::getline(tracks,line)) {
+@@ -35,7 +36,6 @@
+     Sample s;
+     if(!(input>>id>>t>>k>>s.pixel.x>>s.pixel.y>>s.world.x()>>s.world.y()>>s.world.z()) ||
+        !centers.count(k)) throw std::runtime_error("invalid image landmark index");
+-    s.id=id;
+     samples[imageKeyframe(r.frames,t,k)].push_back(s);
+   }
+   auto orb=cv::ORB::create(900);
+@@ -62,10 +62,100 @@
+       l.camera_position=centers.at(t);
+       std::copy_n(descriptors.ptr<uint8_t>(best),l.descriptor.size(),l.descriptor.begin());
+       result.push_back(l);
+-      if(evidence) evidence->addView(r.frames[i].header,s.id,l);
+     }
+   }
+   return result;
++}
++
++// The original v1 index stays byte-compatible. Verified evidence uses
++// descriptors of the triangulated keypoints, never a nearby LK track.
++void verifiedViews(const Recording& r,const Path& dir,sa_localization::MapEvidence& evidence) {
++  using namespace sa_localization::visual;
++  const auto& rig=r.rig;
++  cv::Mat mask(rig.height,rig.width,CV_8UC1,const_cast<uint8_t*>(r.mask.data()));
++  OcclusionMask occlusion(mask);
++  struct Image {
++    Time header;
++    Camera camera;
++    cv::Mat pixels;
++  };
++  std::vector<Image> images;
++  auto sample=cv::ORB::create(1200);
++  for(const auto& key:readKeyframes(dir)) {
++    auto it=std::lower_bound(r.frames.begin(),r.frames.end(),key.stamp,
++                             [](const State& a,Time t){return a.stamp<t;});
++    if(it==r.frames.end() || it->stamp!=key.stamp)throw std::runtime_error("unbound keyframe");
++    if(!it->admitted)continue;
++    const auto& gray=r.gray.at(it-r.frames.begin());
++    cv::Mat pixels(rig.height,rig.width,CV_8UC1,const_cast<uint8_t*>(gray.data()));
++    Eigen::Isometry3d pose=Eigen::Isometry3d::Identity();
++    pose.translation()=key.p;
++    pose.linear()=key.q.toRotationMatrix();
++    Camera camera{pose*rig.camera_imu.inverse(),{rig.fx,rig.fy},{rig.cx,rig.cy}};
++    images.push_back({it->header,camera,pixels});
++    if(!occlusion.sample(camera.world_camera.translation()))continue;
++    std::vector<cv::KeyPoint> points;
++    sample->detect(pixels,points,mask);
++    occlusion.record(points);
++  }
++  evidence.visual_mask=occlusion.mask();
++  auto orb=cv::ORB::create(1200);
++  orb->setFastThreshold(10);
++  cv::BFMatcher matcher(cv::NORM_HAMMING);
++  struct View {
++    const Image* image;
++    std::vector<cv::KeyPoint> points;
++    cv::Mat descriptors;
++    std::set<std::pair<int,int>> used;
++    std::set<std::array<int,3>> cells;
++  };
++  std::deque<View> previous;
++  size_t pairs=0,geometry=0,supported=0;
++  for(const auto& image:images) {
++    View b{&image};
++    orb->detectAndCompute(image.pixels,evidence.visual_mask,b.points,b.descriptors);
++    if(b.points.size()<2)continue;
++    const Vec3 center=image.camera.world_camera.translation();
++    while(!previous.empty() && image.header-previous.front().image->header>2000000000LL)
++      previous.pop_front();
++    visitBaselines(previous,center,
++        [](const View& view){return view.image->camera.world_camera.translation().eval();},
++        [&](View& a) {
++      const Vec3 origin=a.image->camera.world_camera.translation();
++      std::vector<std::vector<cv::DMatch>> matches;
++      std::vector<cv::DMatch> back;
++      matcher.knnMatch(a.descriptors,b.descriptors,matches,2);
++      matcher.match(b.descriptors,a.descriptors,back);
++      for(const auto& row:matches) {
++        if(row.size()!=2 || row[0].distance>64 || row[0].distance>=.75*row[1].distance)continue;
++        const auto i=row[0].queryIdx,j=row[0].trainIdx;
++        auto pixel=[](const cv::Point2f& p){return std::make_pair(cvRound(p.x),cvRound(p.y));};
++        const auto pa=pixel(a.points[i].pt),pb=pixel(b.points[j].pt);
++        if(back[j].trainIdx!=i || a.used.count(pa) || b.used.count(pb))continue;
++        ++pairs;
++        Vec3 point;
++        if(!triangulate(a.image->camera,a.points[i].pt,image.camera,b.points[j].pt,point))continue;
++        ++geometry;
++        const auto bin=(point/.12).array().floor().cast<int>().eval();
++        const std::array<int,3> cell={bin.x(),bin.y(),bin.z()};
++        if(a.cells.count(cell) || b.cells.count(cell) || !evidence.touchesSurface(point))continue;
++        sa_localization::VisualLandmark l;
++        l.position=point;
++        l.camera_position=origin;
++        std::copy_n(a.descriptors.ptr<uint8_t>(i),32,l.descriptor.begin());
++        evidence.addView(a.image->header,supported,l);
++        l.camera_position=center;
++        std::copy_n(b.descriptors.ptr<uint8_t>(j),32,l.descriptor.begin());
++        evidence.addView(image.header,supported,l);
++        a.used.insert(pa);b.used.insert(pb);
++        a.cells.insert(cell);b.cells.insert(cell);
++        ++supported;
++      }
++    });
++    previous.push_back(std::move(b));
++  }
++  std::cout<<"outbound_masked_pixels="<<cv::countNonZero(mask!=evidence.visual_mask)
++           <<" reciprocal="<<pairs<<" triangulated="<<geometry<<" supported="<<supported<<"\n";
+ }
+ 
+ void rays(const Recording& r,const Path& dir,sa_localization::MapEvidence& evidence) {
+@@ -109,7 +199,7 @@
+     settings={meta["variant"].as<std::string>(),meta["profile_sha256"].as<std::string>()};
+   const auto recording=readRecording(m,settings);
+   sa_localization::MapEvidence evidence;
+-  const auto assets=landmarks(recording,dir,extra ? &evidence : nullptr);
++  const auto assets=landmarks(recording,dir);
+   sa_localization::Config cfg;
+   cfg.enabled=true; cfg.multi_hypothesis_en=true;
+   cfg.calibration_id=m.calibration;
+@@ -123,10 +213,12 @@
+   if(extra) {
+     cfg.evidence_path=argv[5];
+     rays(recording,dir,evidence);
++    verifiedViews(recording,dir,evidence);
+     evidence.save(cfg,cfg.evidence_path);
+     cfg.evidence_sha256=sha256(cfg.evidence_path);
+     const auto loaded=sa_localization::MapEvidence::load(cfg);
+-    if(loaded->size()!=evidence.size() || loaded->observations()!=evidence.observations())
++    if(loaded->size()!=evidence.size() || loaded->observations()!=evidence.observations() ||
++       cv::countNonZero(loaded->visual_mask!=evidence.visual_mask))
+       throw std::runtime_error("evidence reload");
+     std::cout<<"rays="<<loaded->size()<<" views="<<loaded->landmarks.size()
+              <<" evidence_sha256="<<cfg.evidence_sha256<<"\n";
+--- /dev/null
++++ b/validation/hawkins_v2/run_refined.py
+@@ -0,0 +1,190 @@
++#!/usr/bin/python3
++"""Focused C5/L6 experiment. Uses the original sensor contract, scoring and verification."""
++import argparse
++import os
++from pathlib import Path
++import sys
++import yaml
++
++import run_degenerate as base
++from run_degenerate import dc, digest, new_run, read, require, save, seal, check_seal
++
++
++def check_normals(iterations):
++    require(len(iterations) == 2, 'expected two rounds of association')
++    for row in iterations:
++        n = row['plane_normal_observations']
++        groups = row['normal_groups']
++        shared = row['normal_correlated_observations']
++        largest = row['normal_max_group_size']
++        multiple = groups - (n - shared)
++        require(all(type(i) is int for i in (n, groups, shared, largest)) and
++                0 < groups <= n and 0 <= shared <= n and
++                ((shared == 0 and groups == n and largest == 1) or
++                 (multiple > 0 and largest >= 2 and
++                  largest + 2*(multiple-1) <= shared <= multiple*largest)) and
++                0 < row['normal_effective_observations'] <= groups+1e-6,
++                'inconsistent normal information')
++
++
++def check_trials(names):
++    require(names == list(base.TRIALS), 'expected every registered start once, in order')
++
++
++def plan():
++    return dict(protocol='hawkins-refined-v1', profile=dc.plan()['profiles']['C5'],
++                modes=dc.plan()['modes']['L6'], trials=base.TRIALS, lock=digest(dc.LOCK),
++                threads=dc.old.THREADS, offline=digest(Path(base.OFFLINE)),
++                core=digest(base.LIB/'liboffline_mapping_core.so'))
++
++
++def mapping(root):
++    out = new_run(root/'mapping')
++    dc.old.freeze(out, mapping_only=True)
++    group = new_run(out/'C5')
++    save(group/'profile.json', plan()['profile'])
++    target = group/'mapping'
++    cmd = base.isolated(group)+[base.OFFLINE, '--manifest', base.MANIFEST,
++                                '--output', target, '--profile', group/'profile.json']
++    require(base.invoke(group/'solve.log', cmd) == 0, 'offline solve failed')
++    dc.old.command(group/'verify.log', [base.OFFLINE, '--verify', str(target)])
++    checked_map(root)
++    seal(out)
++
++
++def checked_map(root):
++    group = root/'mapping/C5'
++    for action in ['solve', 'verify']:
++        require(read(group/(action+'.command.json'))['exit'] == 0, 'missing solve or reload')
++    doc = base.read_mapping(root, 'C5')
++    check_normals(doc['iterations'])
++    return doc
++
++
++def runtime():
++    record = base.runtime()
++    record['sha256'][Path(__file__).name] = digest(Path(__file__))
++    return record
++
++
++def localization(root):
++    check_seal(root/'mapping')
++    checked_map(root)
++    out = new_run(root/'localization')
++    save(out/'runtime.json', runtime())
++    base.prepare_assets(root, 'C5')
++    assets = dc.assets_for(root, 'C5')
++    folder = new_run(out/'C5/L6')
++    settings = folder/'profile.yaml'
++    settings.write_text(yaml.safe_dump(dc.profile('L6', assets)))
++    save(folder/'binding.json', dict(mode='L6', assets=assets, profile_sha256=digest(settings),
++                                     starts=base.TRIALS))
++    names = []
++    for name in base.TRIALS:
++        cmd = base.ROS+[sys.executable, base.HERE/'run_degenerate.py',
++                        'take', '--folder', folder, '--name', name]
++        require(base.invoke(folder/(name+'.log'), cmd) == 0, 'capture failed '+name)
++        base.validate_trial(folder, name)
++        names.append(name)
++    save(out/'trials.json', names)
++    seal(out)
++
++
++def summarize(root):
++    import numpy as np
++    import audit_sensor_input
++    import verify
++    import score_degenerate as scorer
++
++    out = root/'localization'
++    folder = out/'C5/L6'
++    check_seal(root/'mapping')
++    check_seal(out)
++    require(read(out/'runtime.json') == runtime(), 'program drift')
++    require(read(root/'mapping/mapping_inputs.json')['audit'] == base.audit_outbound(base.HERE),
++            'changed outbound inputs')
++    doc = checked_map(root)
++    assets = dc.assets_for(root, 'C5')
++    require(assets == read(folder.parent/'assets/binding.json'), 'changed assets')
++    names = read(out/'trials.json')
++    check_trials(names)
++    signature = None
++    for name in names:
++        require(read(folder/(name+'.command.json'))['exit'] == 0, 'launch failed')
++        observed = base.validate_trial(folder, name)
++        require(signature in (None, observed), 'settings drift')
++        signature = observed
++        trial = folder/'localization'/name
++        data, camera = audit_sensor_input.read_mapper(trial/'launch.log')
++        require(data == audit_sensor_input.read_observer(trial/'events.jsonl') and
++                not camera['queue_evictions'], 'incomplete sensor receipts '+name)
++
++    truth = scorer.Reference(scorer.REFERENCE)
++    gyro = scorer.read_gyro(base.HERE/'input/outbound.bag')
++    expected = list(map(int, scorer.c.read_tum(base.B_RAW).times))
++    require(len(expected) == 1275, 'wrong source frame count')
++    trajectory = Path(assets['trajectory'])
++    maps = {label: scorer.score_mapping(path, truth, expected, gyro)
++            for label, path in [('B',base.B_RAW), ('C5',trajectory)]}
++    comparison = scorer.guarded_comparison(maps['B'], maps['C5'], expected)
++    prior = scorer.Outbound(trajectory, truth)
++    inverse = (np.linalg.inv(prior.transform), prior.poses, prior.reference)
++    loc = dict(denominator=4, passed=0, wrong_count=0, overflows=0, trials={})
++    for name in names:
++        trial = folder/'localization'/name
++        queues = base.queue_stats(trial)
++        overflow = sum(n for k,n in queues.items() if k.endswith('_drops'))
++        rec = scorer.score_trial(trial, truth, prior, assets['identity'], input_overflow=overflow)
++        require(rec['evidence_complete'], 'incomplete evidence '+name)
++        rec['queues'] = queues
++        rec['candidates'] = scorer.candidate_summary(trial, truth, prior)
++        verify.check_trial(folder, name, base.TRIALS[name], rec, truth, dc.old.TOPICS, inverse, base.HERE)
++        loc['trials'][name] = rec
++        loc['passed'] += int(rec['metrics']['verdict'] == 'PASS')
++        loc['wrong_count'] += rec['wrong_count']
++        loc['overflows'] += overflow
++    performance = base.performance({'C5': comparison}, {'C5': {'L6': loc}})
++    return dict(maps=maps, mapping=doc, comparison=comparison, localization=loc,
++                reference_sha256=digest(scorer.REFERENCE), performance_met=performance,
++                exit=int(not performance))
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('action', choices=('mapping', 'localization', 'score', 'audit'))
++    parser.add_argument('run', type=Path)
++    args = parser.parse_args()
++    os.environ.update(dc.old.THREADS)
++    root = args.run.absolute()
++    require(__debug__ and root.resolve() == root, 'aliased run or disabled checks')
++    dc.baseline(dc.LOCK)
++    if args.action == 'mapping':
++        dc.fresh(root)
++        save(root/'plan.json', plan())
++        mapping(root)
++        return 0
++    require(read(root/'plan.json') == plan(), 'plan or offline program drift')
++    if args.action == 'localization':
++        localization(root)
++        return 0
++    if args.action == 'score':
++        result = summarize(root)
++        save(root/'results.json', result)
++        seal(root)
++        print('performance_met', result['performance_met'], 'score exit', result['exit'])
++        return result['exit']
++    import verify
++    check_seal(root)
++    result = read(root/'results.json')
++    verify.same(result, summarize(root), 'recomputed focused trial')
++    print('audit PASS, recorded score exit', result['exit'])
++    return 0
++
++
++if __name__ == '__main__':
++    try:
++        sys.exit(main())
++    except Exception:
++        import traceback
++        traceback.print_exc()
++        sys.exit(2)
+--- /dev/null
++++ b/validation/hawkins_v2/test_refined.py
+@@ -0,0 +1,35 @@
++"""Diagnostics must keep the four starts and separate missing evidence from failed recall."""
++import unittest
++import run_degenerate as base
++
++import run_refined as refined
++
++
++class FocusedChecks(unittest.TestCase):
++    def test_independent_normal_accounting(self):
++        row = dict(plane_normal_observations=11, normal_groups=8,
++                   normal_correlated_observations=5, normal_max_group_size=3,
++                   normal_effective_observations=7.8)
++        # read_mapping already validates hashes and timestamps. Ensure the
++        # additional accounting is not silently ignored by the comparison.
++        check = refined.check_normals
++        check([row, dict(row)])
++        for field, value in [('normal_groups', 12), ('normal_max_group_size', 6),
++                             ('normal_effective_observations', 8.1),
++                             ('normal_correlated_observations', 2)]:
++            with self.subTest(field=field), self.assertRaises(ValueError):
++                check([row, dict(row, **{field:value})])
++        with self.assertRaises(ValueError):
++            check([row])
++
++    def test_frozen_trial_identity(self):
++        names = list(base.TRIALS)
++        check = refined.check_trials
++        check(names)
++        for wrong in [[], names[:-1], names[::-1], names[:-1]+names[:1]]:
++            with self.assertRaises(ValueError):
++                check(wrong)
++
++
++if __name__ == '__main__':
++    unittest.main()
