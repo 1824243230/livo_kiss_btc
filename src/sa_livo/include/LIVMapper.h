@@ -89,9 +89,13 @@ public:
   void estimateJoint(const InfoForm6* visual,double q);
   void admitFrame(bool insert=true);
   void recordRejectedFrame(const std::string& reason);
-  // Before any independent alignment, keep the first scan in a temporary
-  // association-only map. It is never appended to the persistent point set.
+  // Camera timestamps can split a scan across several updates. Keep a
+  // bounded batch of past slices for association only, never for export.
   std::unique_ptr<VoxelMapManager> provisional_map_;
+  double provisional_start_=0., provisional_last_=0.;
+  uint64_t provisional_revision_=0;
+  size_t provisional_slices_=0;
+  bool visual_established_=false;
   double weak_since_=-1.;
   std::ofstream rejected_observations_;
   uint64_t event_point_hash_=0, event_imu_hash_=0;

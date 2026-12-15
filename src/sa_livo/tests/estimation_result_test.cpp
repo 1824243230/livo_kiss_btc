@@ -170,6 +170,49 @@ void LocalVisualEvidence() {
   REQUIRE(once.Lambda.isApprox(twice.Lambda,1e-9));
   REQUIRE(once.b.isApprox(twice.b,1e-9));
 }
+void ForcedLioDegeneracyGuard() {
+  auto mapper=makeTestMapper();
+  auto& m=*mapper->voxelmap_manager;
+  auto& cfg=m.config_setting_;
+  cfg.degenerate_guard_en_=true;
+  cfg.degenerate_guard_warmup_frames_=0;
+  cfg.degenerate_trigger_frames_=2;
+  cfg.baseline_lio_association_en_=true;
+  // One valid plane match gives a solvable update and one low-support signal.
+  std::vector<V3D> plane;
+  for(int i=1;i<=3;++i) for(int j=1;j<=3;++j) plane.emplace_back(.125*i,.125*j,1.25);
+  m.loadPriorMap(plane,.01);
+  PointType p{};
+  p.x=p.y=.25f; p.z=1.25f;
+  m.feats_down_body_->push_back(p);
+  const auto visual=testVisualInformation();
+  auto run=[&](bool force,const InfoForm6* camera,double q,double speed,bool guarded,bool ready=true) {
+    m.resetTracking();
+    m.feats_down_size_=1;
+    cfg.force_lio_only_en_=force;
+    mapper->state_propagat.vel_end.x()=speed;
+    for(int frame=1;frame<=2;++frame) {
+      m.JointStateEstimation(mapper->state_propagat,camera,q,ready);
+      REQUIRE(m.effct_feat_num_==1 && m.lastUpdateSucceeded());
+      const bool active=guarded && frame==2;
+      REQUIRE(m.degenerate_guard_active_==active && m.map_update_blocked_==active);
+      REQUIRE(active ? m.last_lidar_info_scale_<1. : m.last_lidar_info_scale_==1.);
+    }
+    return m.fused_last_.Lambda_f;
+  };
+  for(bool directional:{false,true}) {
+    cfg.observability_en_=directional;
+    const auto lidar=run(false,nullptr,0.,0.,false);
+    for(double q:{0.,1.}) REQUIRE(run(true,&visual,q,0.,false).isApprox(lidar));
+    // Sparse but valid startup tracks contribute to the solve. Only a
+    // previously established camera counts towards a dropout decision.
+    const auto early=run(false,&visual,.01,0.,false,false);
+    REQUIRE(!early.isApprox(lidar));
+    run(false,&visual,.01,0.,true);
+    run(false,&visual,0.,0.,true); // Genuine visual failure still counts in LIVO.
+    run(true,&visual,1.,cfg.degenerate_velocity_warn_+1.,true);
+  }
+}
 void fusionFailure() {
   auto mapper=makeTestMapper();
   mapper->state_propagat.cov.setZero();
@@ -241,6 +284,7 @@ int main(int argc,char** argv) {
   ros::init(argc,argv,"estimation_result_test",ros::init_options::AnonymousName);
   return test_support::run(argc,argv,{
     {"LocalVisualEvidence",LocalVisualEvidence},
+    {"ForcedLioDegeneracyGuard",ForcedLioDegeneracyGuard},
     {"DirectionalSupport",DirectionalSupport},
     {"LongLeverArmSupport",LongLeverArmSupport},
     {"NormalizedSupportInvariant",NormalizedSupportInvariant},

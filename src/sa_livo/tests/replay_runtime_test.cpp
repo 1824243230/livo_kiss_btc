@@ -319,9 +319,86 @@ void BiasAndGravityTrace() {
   REQUIRE(row.find(identity)==0 && std::abs(std::stod(row.substr(identity.size()))-.012)<1e-10);
   REQUIRE(row.find(",10550000000,")!=std::string::npos);
   REQUIRE(std::count(header.begin(),header.end(),',')==std::count(row.begin(),row.end(),','));
+  // A guard-only rejection must also reach the loop/export snapshot.
+  mapper->voxelmap_manager->map_update_blocked_=true;
+  mapper->admitFrame();
+  mapper->recordLivoFrame(InfoForm6{},0.,0.);
+  mapper->observation_stream_.flush();
+  REQUIRE(std::getline(trace,row));
+  REQUIRE(row.find(",1,0,degenerate_guard,")!=std::string::npos);
   mapper->revokeImuLocked("test discontinuity");
   REQUIRE(!mapper->commitEstimate());
   std::filesystem::remove_all(path);
+}
+void NoSupportKeepsImuTurn() {
+  auto mapper=makeTestMapper();
+  mapper->imu_en=true;
+  mapper->degenerate_attitude_hold_=true;
+  mapper->have_last_good_att_=true;
+  mapper->last_good_att_state_=mapper->_state;
+  mapper->state_propagat.rot_end=Eigen::AngleAxisd(.08,V3D::UnitZ()).toRotationMatrix();
+  mapper->state_propagat.bias_g=V3D(.01,0.,0.);
+  mapper->_state=mapper->state_propagat;
+  mapper->voxelmap_manager->state_=mapper->_state;
+  mapper->voxelmap_manager->degenerate_update_=true;
+  mapper->applyDegenerateAttitudeHold();
+  REQUIRE(mapper->_state.rot_end==mapper->state_propagat.rot_end);
+  REQUIRE(mapper->voxelmap_manager->state_.rot_end==mapper->state_propagat.rot_end);
+  REQUIRE(mapper->_state.bias_g==mapper->state_propagat.bias_g);
+}
+void SplitScanBootstrap() {
+  auto mapper=makeTestMapper();
+  auto& m=*mapper->voxelmap_manager;
+  m.config_setting_.observability_en_=true;
+  m.config_setting_.adaptive_support_en_=false;
+  m.config_setting_.baseline_lio_association_en_=true;
+  auto observe=[&](double stamp,int mask) {
+    mapper->LidarMeasures.last_lio_update_time=stamp;
+    mapper->feats_down_body->clear();
+    for(int k=0;k<3;++k) if(mask & (1<<k)) {
+      for(int i=-18;i<=18;++i) for(int j=-18;j<=18;++j) {
+        PointType p{};
+        p.data[k]=2.25;
+        p.data[(k+1)%3]=i*.06;
+        p.data[(k+2)%3]=j*.06;
+        mapper->feats_down_body->push_back(p);
+      }
+    }
+    m.feats_down_size_=mapper->feats_down_body->size();
+    mapper->estimateJoint(nullptr,0.);
+    mapper->_state=m.state_;
+    REQUIRE(mapper->commitEstimate());
+    if(mask==1) {
+      auto marker=m.pv_list_.front();
+      marker.point_w=V3D::Constant(100.5*m.config_setting_.max_voxel_size_);
+      m.pv_list_.push_back(marker);
+    }
+    mapper->admitFrame();
+  };
+  // A stale scan cannot supply the other two walls. Repeated views of
+  // one wall also cannot authorise insertion.
+  observe(.2,7);
+  observe(1.,7);
+  REQUIRE(!m.lastUpdateSucceeded() && m.voxel_map_.empty());
+  REQUIRE(mapper->weak_since_==.2);
+  ++mapper->event_revision_;
+  ++mapper->propagation_revision_;
+  observe(1.025,7);
+  REQUIRE(!m.lastUpdateSucceeded() && m.voxel_map_.empty());
+  REQUIRE(mapper->weak_since_==1.025);
+  observe(1.025,7);
+  REQUIRE(!m.lastUpdateSucceeded() && m.voxel_map_.empty());
+  observe(2.,1);
+  observe(2.025,1);
+  REQUIRE(m.voxel_map_.empty() && m.map_update_blocked_);
+  // Three partial camera-time slices together cover all three walls.
+  observe(2.05,2);
+  observe(2.075,4);
+  REQUIRE(m.voxel_map_.empty() && m.map_update_blocked_);
+  observe(2.1,7);
+  REQUIRE(m.lastUpdateSucceeded() && !m.map_update_blocked_);
+  REQUIRE(!m.voxel_map_.empty() && !mapper->provisional_map_);
+  REQUIRE(m.voxel_map_.count(VOXEL_LOCATION(100,100,100))==0);
 }
 void QualityAdmissionAndContinuity() {
   auto mapper=makeTestMapper();
@@ -430,6 +507,7 @@ int main(int argc,char** argv) {
     {"OrganizedScanAcrossCameras",organizedScanAcrossCameras},{"DeskewUsesSampleInterval",deskewUsesSampleInterval},
     {"CarrySurvivesLivoLioTransitions",carryAcrossGap},{"MappingQueueHasFiniteLimit",queueLimit},
     {"ImuQueueHasFiniteLimit",imuLimit},{"SparseVoxelExtentPreservesResolution",sparseVoxelExtent},
+    {"NoSupportKeepsImuTurn",NoSupportKeepsImuTurn},{"SplitScanBootstrap",SplitScanBootstrap},
     {"QualityAdmissionAndContinuity",QualityAdmissionAndContinuity},
     {"FeatureOverlayKeepsColorImageRaw",featureOverlay}});
 }

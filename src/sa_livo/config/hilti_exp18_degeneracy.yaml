@@ -1,0 +1,12 @@
+# Experimental overlay for the Phasma25 corridor run. The directional solver
+# takes priority over relative-prior gating and the adaptive sigma gate.
+saif:
+  observability_en: true
+  observability_tau: 1.0
+  relative_prior_gate_en: true
+  sigma_min_adaptive_en: true
+  sigma_min_lambda_max_scale: 0.10
+  degenerate_guard_en: true
+  degenerate_attitude_hold: true
+sa_vio:
+  local_quality_en: true

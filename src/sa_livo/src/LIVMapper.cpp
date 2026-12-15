@@ -645,8 +645,22 @@ ImuProcess::Result LIVMapper::processImu()
 void LIVMapper::estimateJoint(const InfoForm6* visual,double q)
 {
   auto& m=*voxelmap_manager;
+  const double t=LidarMeasures.last_lio_update_time;
+  // Expire the entire tentative index before association. No slice may
+  // match itself, cross a propagation break or seed arbitrarily old planes.
+  constexpr double max_seed_age_s=.5;
+  constexpr size_t max_seed_slices=32;
+  if(provisional_map_) {
+    const bool discontinuity=event_revision_!=provisional_revision_ || !(t>provisional_last_);
+    if(discontinuity) weak_since_=-1.;
+    if(discontinuity || t-provisional_start_>max_seed_age_s || provisional_slices_>=max_seed_slices)
+      provisional_map_.reset();
+  }
+  // A new visual window first needs plane normals from LiDAR. It may
+  // contribute early tracks without counting startup as a visual failure.
+  const bool monitor_visual=m.fixed_map_ || visual_established_;
   if(!provisional_map_ || !m.config_setting_.observability_en_ || m.fixed_map_) {
-    m.JointStateEstimation(state_propagat,visual,q);
+    m.JointStateEstimation(state_propagat,visual,q,monitor_visual);
     return;
   }
   // Borrow only the association index while evaluating the next independent
@@ -657,7 +671,7 @@ void LIVMapper::estimateJoint(const InfoForm6* visual,double q)
     m.adaptive_map_.swap(provisional_map_->adaptive_map_);
   };
   swap_index();
-  try { m.JointStateEstimation(state_propagat,visual,q); }
+  try { m.JointStateEstimation(state_propagat,visual,q,monitor_visual); }
   catch(...) { swap_index(); throw; }
   swap_index();
 }
@@ -667,7 +681,8 @@ void LIVMapper::admitFrame(bool insert)
   auto& m=*voxelmap_manager;
   if(m.fixed_map_) return;
   if(!m.config_setting_.observability_en_) {
-    if(insert && !m.map_update_blocked_) m.UpdateVoxelMap(m.pv_list_);
+    if(m.map_update_blocked_) m.rejection_reason_="degenerate_guard";
+    else if(insert) m.UpdateVoxelMap(m.pv_list_);
     return;
   }
   const auto& f=m.fused_last_;
@@ -699,11 +714,18 @@ void LIVMapper::admitFrame(bool insert)
     provisional_map_.reset();
   } else if(empty && !m.pv_list_.empty() && (m.rejection_reason_=="no_support" ||
             m.rejection_reason_=="insufficient_support" || m.rejection_reason_=="unobserved_direction")) {
-    // Only retain the last provisional frame. Once alignment succeeds, only
-    // the newly validated frame above is inserted, never a backlog.
-    std::unordered_map<VOXEL_LOCATION,VoxelOctoTree*> blank;
-    provisional_map_=std::make_unique<VoxelMapManager>(m.config_setting_,blank);
+    // The current slice is added only after its solve. This index never
+    // becomes the permanent map, even when a future slice passes every gate.
+    if(!provisional_map_) {
+      std::unordered_map<VOXEL_LOCATION,VoxelOctoTree*> blank;
+      provisional_map_=std::make_unique<VoxelMapManager>(m.config_setting_,blank);
+      provisional_start_=t;
+      provisional_revision_=event_revision_;
+      provisional_slices_=0;
+    }
     provisional_map_->UpdateVoxelMap(m.pv_list_);
+    provisional_last_=t;
+    ++provisional_slices_;
     m.rejection_reason_="bootstrap";
   }
 }
@@ -736,6 +758,10 @@ bool LIVMapper::commitEstimate()
     return false;
   }
   ++estimate_generation_;
+  if(!imu_en && degenerate_attitude_hold_ && voxelmap_manager->lastUpdateSucceeded()) {
+    last_good_att_state_=_state;
+    have_last_good_att_=true;
+  }
   if (!localization_) lidar_map_inited = true;
   latest_ekf_state = _state;
   latest_ekf_time = LidarMeasures.last_lio_update_time;
@@ -764,23 +790,17 @@ void LIVMapper::stateEstimationAndMapping()
 
 void LIVMapper::applyDegenerateAttitudeHold()
 {
-  if (voxelmap_manager->degenerate_update_)
-  {
-    if (degenerate_attitude_hold_ && have_last_good_att_)
-    {
-      _state.rot_end = last_good_att_state_.rot_end;
-      _state.gravity = last_good_att_state_.gravity;
-      _state.bias_g = last_good_att_state_.bias_g;
-      voxelmap_manager->state_.rot_end = _state.rot_end;
-      voxelmap_manager->state_.gravity = _state.gravity;
-      voxelmap_manager->state_.bias_g = _state.bias_g;
-    }
-  }
-  else
-  {
-    last_good_att_state_ = _state;
-    have_last_good_att_ = true;
-  }
+  if (!degenerate_attitude_hold_ || !voxelmap_manager->degenerate_update_ ||
+      (!imu_en && !have_last_good_att_)) return;
+  // Hold the inertial prediction at this timestamp. Restoring the last
+  // measured rotation would undo real turns on every unsupported slice.
+  const auto& reference=imu_en ? state_propagat : last_good_att_state_;
+  _state.rot_end = reference.rot_end;
+  _state.gravity = reference.gravity;
+  _state.bias_g = reference.bias_g;
+  voxelmap_manager->state_.rot_end = _state.rot_end;
+  voxelmap_manager->state_.gravity = _state.gravity;
+  voxelmap_manager->state_.bias_g = _state.bias_g;
 }
 
 void LIVMapper::handleVIO() 
@@ -978,6 +998,9 @@ void LIVMapper::handleVIO()
     recordRejectedFrame(why.empty()?"commit_failed":why);
     return;
   }
+  const auto& cfg=voxelmap_manager->config_setting_;
+  if(!cfg.force_lio_only_en_ && voxelmap_manager->lastUpdateSucceeded() &&
+     q>0. && q>=cfg.degenerate_visual_q_min_) visual_established_=true;
   if (!checkLocalizationQuality(true)) {
     recordRejectedFrame("localization_quality");
     return;
@@ -1223,7 +1246,7 @@ void LIVMapper::handleVIO()
 
   // ---- 6. publishing -------------------------------------------------------
   PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? feats_undistort : feats_down_body);
-  if(voxelmap_manager->config_setting_.observability_en_ && voxelmap_manager->map_update_blocked_)
+  if(voxelmap_manager->map_update_blocked_)
     laserCloudFullRes.reset(new PointCloudXYZI);
   int size = laserCloudFullRes->points.size();
   PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(size, 1));
@@ -1464,7 +1487,7 @@ void LIVMapper::handleLIO()
   }
   
   PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? feats_undistort : feats_down_body);
-  if(voxelmap_manager->config_setting_.observability_en_ && voxelmap_manager->map_update_blocked_)
+  if(voxelmap_manager->map_update_blocked_)
     laserCloudFullRes.reset(new PointCloudXYZI);
   int size = laserCloudFullRes->points.size();
   PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(size, 1));

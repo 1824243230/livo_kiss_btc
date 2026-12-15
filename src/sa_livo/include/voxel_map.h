@@ -446,7 +446,10 @@ public:
   // vis_info: pre-computed visual information form (ΛV, bV) frozen before the
   //           loop; pass nullptr for a LIO-only update (qΛV = 0).
   // q:        scene-level VIO quality factor ∈ [0, 1].
-  void JointStateEstimation(StatesGroup &state_propagat, const InfoForm6 *vis_info, double q);
+  // Before the visual frontend has acquired its first reliable tracks,
+  // visual information can contribute but its absence cannot signal loss.
+  void JointStateEstimation(StatesGroup &state_propagat, const InfoForm6 *vis_info, double q,
+                            bool visual_guard_ready=true);
 
   void TransformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d t, const PointCloudXYZI::Ptr &input_cloud,
                       pcl::PointCloud<pcl::PointXYZI>::Ptr &trans_cloud);

@@ -55,6 +55,7 @@ lio:
   max_iterations: 5
   dept_err: 0.02
   beam_err: 0.05
+  plane_var_scale: 1.0
   min_eigen_value: 0.0025
   voxel_size: 0.5               # paper: 0.5 m map voxel for HILTI'22
   max_layer: 2
@@ -72,6 +73,13 @@ lio:
 
 saif:
   sigma_min: 1.0
+  # Reset experiment switches when reusing a ROS master between exp18 runs.
+  force_lio_only_en: false
+  sigma_min_adaptive_en: false
+  sigma_min_lambda_max_scale: 0.0
+  relative_prior_gate_en: false
+  degenerate_guard_en: false
+  degenerate_attitude_hold: false
   eps_pose_inflate: 0.01
   conv_phi_deg: 0.01
   conv_p_cm: 0.015

@@ -1,0 +1,4 @@
+# Keep the standard Hilti LiDAR association and fixed SAIF gate.
+# Only the image patch selection and visual quality weighting change.
+sa_vio:
+  local_quality_en: true

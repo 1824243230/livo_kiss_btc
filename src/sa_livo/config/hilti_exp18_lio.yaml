@@ -1,0 +1,11 @@
+# Hilti exp18: pv10 + i900 + be0.1 + κth0.03, LIO.
+# Keep the recorded camera timestamps for LiDAR slicing, with no visual update.
+imu:
+  imu_int_frame: 900
+lio:
+  plane_var_scale: 10.0
+  beam_err: 0.1
+  planarity_ratio_th: 0.03
+  baseline_octree_map_en: false  # Use the plane test that includes κ.
+saif:
+  force_lio_only_en: true

@@ -712,7 +712,8 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
   // cout << "[ Mapping ] ave_ekf_time: " << ave_ekf_time << "s, ave_build_residual_time: " << ave_build_residual_time << "s" << endl;
 }
 
-void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const InfoForm6 *vis_info, double q)
+void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const InfoForm6 *vis_info, double q,
+                                          bool visual_guard_ready)
 {
   if (record_constraint_support_) {
     normal_counts_.setZero();
@@ -986,7 +987,9 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
       const double survivor_ratio = N > 0 ? static_cast<double>(survivors) / static_cast<double>(N) : 0.0;
       const bool low_match = survivors < config_setting_.degenerate_min_survivors_ ||
                              survivor_ratio < config_setting_.degenerate_min_survivor_ratio_;
-      const bool low_visual = vis_info != nullptr && q_used < config_setting_.degenerate_visual_q_min_;
+      // Camera-timed LIO still passes a visual form, but its zero weight is intentional.
+      const bool low_visual = visual_guard_ready && vis_info != nullptr && !config_setting_.force_lio_only_en_ &&
+                              q_used < config_setting_.degenerate_visual_q_min_;
       const bool high_velocity = state_propagat.vel_end.norm() > config_setting_.degenerate_velocity_warn_;
       const int signals = static_cast<int>(low_match) + static_cast<int>(low_visual) + static_cast<int>(high_velocity);
       if (signals >= 2)

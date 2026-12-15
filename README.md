@@ -2,6 +2,8 @@
 
 ROS 1 工作区，使用 LiDAR、IMU 和相机进行实时里程计估计。BTC 用于建图回环和固定地图重定位的地点检索。重定位时，KISS-Matcher 对候选子图做全局粗配准，small_gicp 在先验地图中精配准，经过独立扫描复核后恢复 SA-LIVO 跟踪。
 
+**已修复 LIVO 退化增强全开时的建图启动失败与轨迹发散问题。** [Hilti exp18 原始频率回放](#hilti-exp18-走廊退化对照)中，使用 `enhanced:=true` 可完成全程建图，位置 RMSE 为 7.46 cm。
+
 ## 构建
 
 构建脚本默认使用 ROS Noetic、GCC 9 和 Python 3。请先安装 ROS 依赖、PCL、OpenCV、Eigen、Sophus 1.22.10、Ceres 2.1.0、small_gicp 和 KISS-Matcher 的依赖。Livox 硬件驱动需要 Livox SDK2，Velodyne 解码工具需要 velodyne_pointcloud。详见[构建脚本](scripts/build_ros1.sh)和[主包依赖](src/sa_livo/CMakeLists.txt)。脚本默认在工作区的 `.deps/install` 下查找 Sophus。
@@ -45,6 +47,51 @@ Quad 离线建图在回环优化完成后读取同一包的 `/os_cloud_node/imu`
 实时节点在全局搜索期间用降采样点云估计帧间运动，失败时回到原分辨率。查询和复核仍使用原分辨率。跟踪阶段如果相机积压超过默认的 0.2 秒，节点把相邻图像对应的雷达切片合并，保留雷达点和 IMU 观测。只有在新图像已有雷达和 IMU 覆盖时才跳过旧图像，位姿过期保护继续生效。
 
 离线工具 `ncd_motion_match` 在 BTC 搜索完整且出现多个相近地点时，会分别在两帧独立点云上复核每个候选地点。两次复核反推的起始位姿必须一致。比较时未匹配点按对应距离上限计入误差，两帧均领先其他有效候选至少 `ambiguity_rmse`（默认 0.05 米）才接受。平局、仅一帧领先或两帧支持不同地点时仍会拒绝。可在结果 YAML 的 `hypotheses` 中查看各候选的复核记录。
+
+## Hilti exp18 走廊退化对照
+
+### 修复验证
+
+在 `Hilti-2021_exp18_corridor_lower_gallery_2` 原始数据上，两组全开配置均在首个位姿后约 0.15 秒首次写入正式地图。工作区 19 项回归测试全部通过。
+
+| 建图模式 | 修复前允许入图帧数 | 修复后允许入图帧数 | 位置 RMSE | 姿态 RMSE |
+|---|---:|---:|---:|---:|
+| LIVO 退化增强全开 | 0 / 4,154 | 3,390 / 4,154 | 7.46 cm | 1.386° |
+| LIO 退化增强全开 | 0 / 4,088 | 2,672 / 4,088 | 9.00 cm | 1.755° |
+| LIO 仅开启退化保护 | 2 / 4,088 | 4,088 / 4,088 | 10.08 cm | 1.812° |
+
+表中误差来自修复后的无回环轨迹。各组在 766 个共同 IMU 真值时刻插值并做无尺度 SE(3) 对齐。末尾约 22.7 秒缺少真值，未计入评分。另按 LIVO 自身的位姿时刻对齐检查，起步 0.3 秒内有 4 次姿态误差超过 5°，峰值为 5.26°。
+
+### 运行方法
+
+[`hilti_exp18.launch`](src/sa_livo/launch/hilti_exp18.launch) 建图默认启用 [pv10+i900+be0.1+κth0.03 LIO](src/sa_livo/config/hilti_exp18_lio.yaml)。平面方差项乘以 10，用前 900 条 IMU 样本初始化，激光束角误差为 0.1°，平面度比值阈值为 0.03。视觉仍按原始图像时刻运行并切分点云，联合更新中的视觉权重为零。传入 `map_path` 的已有地图定位流程沿用原配置。
+
+在工作区根目录加载 ROS 环境后，直接读取原始 bag。各组保留 cam0、PandarXT-32 和 IMU 的原始消息与采集时间，沿用标定时差，关闭回环。`img_rate_hz=0` 表示关闭相机限频。
+
+```bash
+bag="$PWD/data/Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag"
+output="$PWD/src/sa_livo/Log/exp18_$(date +%Y%m%d_%H%M%S)"
+run_exp18() {
+  local name="$1"
+  shift
+  roslaunch sa_livo hilti_exp18.launch direct_bag_path:="$bag" output_dir:="$output/$name" \
+    loop_enabled:=false record_observations:=true "$@"
+}
+run_exp18 enhanced enhanced:=true
+# 可选对照
+run_exp18 lio
+run_exp18 lio_enhanced lio_only:=true enhanced:=true
+run_exp18 baseline lio_only:=false
+run_exp18 visual frontend_profile_file:="$PWD/src/sa_livo/config/hilti_exp18_visual.yaml"
+```
+
+检查日志中的 `[ DIRECT BAG ] finished` 和 `[ CAMERA INPUT ]`，本包应读入 4,376 张 cam0 图像、1,094 帧雷达和 43,656 条 IMU，且 `rate_filtered`、`queue_evictions` 均为零。初始化和缺少有效雷达点的图像时刻记录在 `rejected_observations.csv`。
+
+`enhanced:=true` 单独使用时在原始 LIVO 参数上加载[退化增强配置](src/sa_livo/config/hilti_exp18_degeneracy.yaml)。同时指定 `lio_only:=true` 可保留上述 LIO 参数并叠加增强配置。`frontend_profile_file` 可替换增强配置，例如上面的 `visual` 仅开启[局部视觉质量评估](src/sa_livo/config/hilti_exp18_visual.yaml)。方向求解优先于相对先验和自适应阈值，两者不会叠加放大方向门控。
+
+方向模式在启动阶段把之前的雷达切片暂存于独立索引，最长 0.5 秒、最多 32 个切片。时间回退或惯性传播中断后，旧索引不能再用于匹配。后续观测通过几何支持、可观测性和方差检查才写入正式地图，之前暂存的点不会补写。可通过 `observations.csv` 的 `admitted`、`reason` 与 `livo_quality.csv` 的 `map_blocked` 核对。
+
+纯 LIO 下，视觉权重为零不会被计作视觉失效。LIVO 起步时仍融合有效的视觉信息，首次成功使用达到质量阈值的视觉观测后，低视觉质量才参与退化保护。完全缺少观测时，启用姿态保持的系统会保留当前时刻的 IMU 姿态预测，避免转弯时反复恢复旧朝向。
 
 ## Hawkins Long Corridor
 

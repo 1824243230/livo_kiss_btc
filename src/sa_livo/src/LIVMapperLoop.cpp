@@ -77,8 +77,8 @@ void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double el
   sa_loop::FrontendSnapshot snapshot;
   const auto& event=LidarMeasures.measures.back();
   snapshot.stamp=event.vio_time;
-  if(voxelmap_manager->config_setting_.observability_en_)
-    snapshot.admitted=voxelmap_manager->lastUpdateSucceeded() && !voxelmap_manager->map_update_blocked_;
+  snapshot.admitted=!voxelmap_manager->map_update_blocked_ &&
+      (!voxelmap_manager->config_setting_.observability_en_ || voxelmap_manager->lastUpdateSucceeded());
   snapshot.gravity=_state.gravity;
   snapshot.header_ns=event.image_header_ns;
   snapshot.correction_ns=event.image_correction_ns;
