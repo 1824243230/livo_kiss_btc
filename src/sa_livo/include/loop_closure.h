@@ -1,5 +1,5 @@
 #pragma once
-#include "loop_geometry.h"
+#include "inertial_refinement.h"
 #include <ros/node_handle.h>
 #include <memory>
 
@@ -19,6 +19,8 @@ struct FrontendSnapshot {
 struct LoopConfig {
   bool enabled=false, offline=false;
   std::string output_dir, btc_config;
+  std::string btc_place_config;
+  Pose T_imu_lidar = Pose::Identity();
   std::string odom_frame="camera_init", map_frame="map";
   int queue_limit=32; // Maximum queued, voxel-filtered submaps awaiting graph processing.
   int min_triangles=6;
@@ -40,6 +42,8 @@ public:
   LoopClosureBackend(const LoopConfig &,const ros::NodeHandle &);
   ~LoopClosureBackend();
   void submit(const FrontendSnapshot &snapshot);
+  void setAuxiliaryImu(std::vector<AccelerationSample> samples);
+  Eigen::Vector3d refinedGravity() const; // After finish(), zero when unused.
   void finish(); // drain, optimize pending accepted constraints, export; propagates worker errors
 private:
   struct Impl;

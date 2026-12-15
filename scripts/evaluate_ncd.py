@@ -107,7 +107,8 @@ def prepare(args):
     except DATA_ERRORS as e:
         rig_error=str(e)
     files_used=[CONFIG/'ncd.yaml',CONFIG/('camera_ncd.yaml' if args.camera=='cam0' else 'camera_ncd_cam3.yaml'),
-                CONFIG/'btc_loop.yaml',CONFIG/'localization.yaml',ROOT/'src/btc_descriptor/config/config_indoor.yaml']
+                CONFIG/'btc_loop.yaml',CONFIG/'localization.yaml',ROOT/'src/btc_descriptor/config/config_indoor.yaml',
+                ROOT/'src/btc_descriptor/config/config_relocalization.yaml']
     for name in ('ncd','localization','mapping_livo_loop'):
         files_used.append(ROOT/'src/sa_livo/launch'/(name+'.launch'))
     for p in files_used: register(p)

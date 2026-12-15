@@ -1247,7 +1247,7 @@ void LIVMapper::handleVIO()
   color_frame.camera_projection_pose = color_pose_final;
   color_frame.image_time = LidarMeasures.measures.back().vio_time;
   color_frame.cloud_time = LidarMeasures.last_lio_update_time;
-  if (color_delay_frames_ < 0)
+  if (pcd_save_en && color_delay_frames_ < 0)
   {
     // Opposite temporal alignment: colour the current LiDAR frame with the
     // previous camera image (equivalent to a -1 frame colour delay).
@@ -1267,7 +1267,7 @@ void LIVMapper::handleVIO()
     }
     prev_color_image_ = current_image.clone();
   }
-  else if (color_delay_frames_ > 0)
+  else if (pcd_save_en && color_delay_frames_ > 0)
   {
     // Reference FAST-LIVO2 uses img_time_offset=+0.1 s, i.e. each LiDAR
     // frame is coloured with the following camera image. Delay the previous
@@ -1281,7 +1281,7 @@ void LIVMapper::handleVIO()
     }
     pending_color_frame_ = color_frame;
   }
-  else
+  else if (pcd_save_en)
   {
     color_frame.image = sa_vio->debugImage().clone();
   }
@@ -1752,8 +1752,10 @@ void LIVMapper::run()
   if (loop_backend_) {
     loop_backend_->finish();
     const auto optimized_map = evaluation_output_dir_ + "/optimized_map.pcd";
-    if (!p_imu->imu_need_init && std::filesystem::exists(optimized_map))
-      saveMapMetadata(optimized_map);
+    if (!p_imu->imu_need_init && std::filesystem::exists(optimized_map)) {
+      const auto gravity=loop_backend_->refinedGravity();
+      saveMapMetadata(optimized_map,gravity.isZero() ? nullptr : &gravity);
+    }
   }
   livo_quality_stream_.flush();
   livo_trajectory_stream_.flush();
@@ -1797,6 +1799,13 @@ void LIVMapper::feedDirectBag()
     if (lidar_en) topics.push_back(lid_topic);
     if (img_en) topics.push_back(img_topic);
     if (img_en && !img2_topic_.empty()) topics.push_back(img2_topic_);
+    std::string auxiliary_topic;
+    std::vector<sa_loop::AccelerationSample> auxiliary;
+    if (loop_backend_) node.getParam("loop_closure/lidar_imu_topic",auxiliary_topic);
+    if (!auxiliary_topic.empty()) {
+      if (auxiliary_topic==imu_topic) throw std::invalid_argument("auxiliary IMU must be independent");
+      topics.push_back(auxiliary_topic);
+    }
     rosbag::View view(bag, rosbag::TopicQuery(topics));
     size_t n_imu = 0, n_lid = 0, n_img = 0;
     for (const auto &record : view)
@@ -1822,6 +1831,13 @@ void LIVMapper::feedDirectBag()
         dispatchBagMessage<sensor_msgs::Imu>(record, [this](const auto &m) { imu_cbk(m); });
         ++n_imu;
       }
+      else if (topic == auxiliary_topic)
+      {
+        dispatchBagMessage<sensor_msgs::Imu>(record,[&](const auto& m){
+          const auto& a=m->linear_acceleration;
+          auxiliary.push_back({m->header.stamp.toSec(),extR*Eigen::Vector3d(a.x,a.y,a.z)});
+        });
+      }
       else if (topic == lid_topic && lidar_en)
       {
         if (p_pre->lidar_type == AVIA)
@@ -1843,6 +1859,10 @@ void LIVMapper::feedDirectBag()
         dispatchBagMessage<sensor_msgs::Image>(record, [this](const auto &m) { img2_cbk(m); });
         ++n_img;
       }
+    }
+    if (!auxiliary_topic.empty()) {
+      if(auxiliary.empty()) ROS_WARN("No LiDAR IMU samples on %s, using original graph",auxiliary_topic.c_str());
+      else loop_backend_->setAuxiliaryImu(std::move(auxiliary));
     }
     ROS_INFO("[ DIRECT BAG ] finished: imu=%zu lidar=%zu img=%zu", n_imu, n_lid, n_img);
   }
@@ -2454,29 +2474,21 @@ cv::Mat LIVMapper::getImageFromMsg(const sensor_msgs::Image::ConstPtr &img_msg)
 void LIVMapper::img_compressed_cbk(const sensor_msgs::CompressedImage::ConstPtr &msg_in)
 {
   if (!img_en) return;
-  cv::Mat dec = cv::imdecode(cv::Mat(msg_in->data), cv::IMREAD_COLOR);
-  if (dec.empty()) {
-    std::lock_guard<std::mutex> lock(mtx_buffer);
-    camera_headers_.observe(msg_in->header.stamp);
-    return;
-  }
-  auto msg = boost::make_shared<sensor_msgs::Image>();
-  msg->header = msg_in->header;
-  msg->height = static_cast<uint32_t>(dec.rows);
-  msg->width = static_cast<uint32_t>(dec.cols);
-  msg->encoding = "bgr8";
-  msg->is_bigendian = false;
-  msg->step = static_cast<uint32_t>(dec.cols * 3);
-  msg->data.resize(static_cast<size_t>(dec.total()) * 3);
-  std::memcpy(msg->data.data(), dec.data, msg->data.size());
-  img_cbk(msg);
+  queueCameraImage(msg_in->header.stamp, [&] {
+    return cv::imdecode(cv::Mat(msg_in->data), cv::IMREAD_COLOR);
+  });
 }
 
-// static int i = 0;
 void LIVMapper::img_cbk(const sensor_msgs::Image::ConstPtr &msg_in)
 {
   if (!img_en) return;
-  const double msg_header_time = stamp2Sec(msg_in->header.stamp) + img_time_offset;
+  // cv_bridge can alias the callback's storage. imdecode already owns its pixels.
+  queueCameraImage(msg_in->header.stamp, [&] { return getImageFromMsg(msg_in).clone(); });
+}
+
+void LIVMapper::queueCameraImage(const ros::Time& stamp, const std::function<cv::Mat()>& decode)
+{
+  const double msg_header_time = stamp2Sec(stamp) + img_time_offset;
   // Called only with mtx_buffer held, including after waiting for queue space.
   auto admissible = [&]() {
     // Camera and LiDAR travel over independent ROS connections. The synchronizer
@@ -2500,7 +2512,7 @@ void LIVMapper::img_cbk(const sensor_msgs::Image::ConstPtr &msg_in)
   uint64_t epoch;
   {
     std::lock_guard<std::mutex> lock(mtx_buffer);
-    camera_headers_.observe(msg_in->header.stamp);
+    camera_headers_.observe(stamp);
     if (!admissible()) return;
     epoch=image_time_epoch_;
   }
@@ -2524,8 +2536,8 @@ void LIVMapper::img_cbk(const sensor_msgs::Image::ConstPtr &msg_in)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   if (direct_stop_) return;
-  // Own the decoded data; cv_bridge may otherwise alias the callback message.
-  cv::Mat image=getImageFromMsg(msg_in).clone();
+  cv::Mat image = decode();
+  if (image.empty()) return;
   {
     std::lock_guard<std::mutex> lock(mtx_buffer);
     if (epoch!=image_time_epoch_ || !admissible()) return;
@@ -2535,11 +2547,11 @@ void LIVMapper::img_cbk(const sensor_msgs::Image::ConstPtr &msg_in)
       ++camera_queue_evictions_;
       ++localization_queues_.image_drops;
     }
-    img_buffer.push_back(std::move(image));img_time_buffer.emplace_back(msg_header_time, msg_in->header.stamp.toNSec());
+    img_buffer.push_back(std::move(image));img_time_buffer.emplace_back(msg_header_time, stamp.toNSec());
     ++primary_images_queued_;
     localization_queues_.image=std::max(localization_queues_.image,img_buffer.size());
     if (accuracy_trace_)
-      accuracy_camera_ << msg_in->header.stamp.toNSec() << ',' << ros::Time(img_time_buffer.back()).toNSec() << '\n';
+      accuracy_camera_ << stamp.toNSec() << ',' << ros::Time(img_time_buffer.back()).toNSec() << '\n';
     last_timestamp_img=msg_header_time;
     if (img_rate_hz>0.0) {
       image_slot_=static_cast<long long>(std::floor(msg_header_time*img_rate_hz+1e-6));
@@ -2770,6 +2782,30 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
         return false;
       }
 
+      // Live BTC recovery can hand off several scans behind the incoming
+      // stream. While catching up, combine cuts over at most half of the
+      // backlog (capped at 200 ms). Only retire an image if its replacement is
+      // covered by both sensors. The normal split below still consumes
+      // every LiDAR point and IMU sample, including a previous scan's tail.
+      if (localization_ && direct_bag_path_.empty() && prior_map_->btcPlaceCount())
+      {
+        const double delay = ros::Time::now().toSec() - img_capture_time;
+        if (delay > .4 * localization_config_.sensor_timeout)
+        {
+          const double span = std::min({.2, .5 * delay, max_livo_gap_s_});
+          const double covered = std::min(lid_newest_time, imu_newest_time) - need;
+          const double latest = std::min(covered, meas.last_lio_update_time + span);
+          while (img_time_buffer.size() > 1 && img_time_buffer[1] + exposure_time_init <= latest)
+          {
+            img_time_buffer.pop_front();
+            img_buffer.pop_front();
+            ++camera_queue_evictions_;
+            ++localization_queues_.image_drops;
+          }
+          img_capture_time = img_time_buffer.front() + exposure_time_init;
+        }
+      }
+
       struct MeasureGroup m;
 
       // printf("[ Data Cut ] LIO \n");
@@ -2931,6 +2967,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
 void LIVMapper::publish_img_rgb(const image_transport::Publisher &pubImage, SAVioManagerPtr sa_vio)
 {
   if(!sa_vio || sa_vio->debugImage().empty()) return;
+  if(localization_ && !pubImage.getNumSubscribers()) return;
   cv::Mat img_rgb = sa_vio->featureImage(_state);
   cv_bridge::CvImage out_msg;
   out_msg.header.stamp = measurementStamp();
@@ -2992,6 +3029,12 @@ void LIVMapper::publish_frame_world(const ros::Publisher &pubLaserCloudFullRes, 
 {
   if (!localizationOutputAllowed()) return;
   if (pcl_w_wait_pub->empty()) return;
+  if (localization_ && !pcd_save_en && !pubLaserCloudFullRes.getNumSubscribers())
+  {
+    pcl_w_wait_pub->clear();
+    pcl_rgb_wait_pub->clear();
+    return;
+  }
   PointCloudXYZRGB::Ptr laserCloudWorldRGB(new PointCloudXYZRGB());
   const bool color_available=img_en && sa_vio && !lio_only_event_ && !sa_vio->debugImage().empty();
   if (color_available)

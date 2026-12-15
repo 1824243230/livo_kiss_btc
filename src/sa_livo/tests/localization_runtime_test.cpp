@@ -1,4 +1,5 @@
 #include "localization_fixture.h"
+#include "btc_place_index.h"
 namespace sa_localization {
 struct EvidenceFixture {
   static std::mutex& refinement(const PriorMapManager& map) {return map.refinement_mutex_;}
@@ -386,6 +387,79 @@ sensor_msgs::Imu::Ptr imuSample(double stamp)
   sample->header.stamp.fromSec(stamp);
   sample->linear_acceleration.z=9.81;
   return sample;
+}
+
+void liveBtcCameraBacklog() {
+  auto cfg = fixture::config();
+  cfg.enabled = true;
+  cfg.map_path = (fixture::directory() / "btc_observable.pcd").string();
+  cfg.metadata_path = cfg.map_path + ".yaml";
+  cfg.btc_index_path = (fixture::output("btc_backlog") / "places.btc").string();
+  sa_localization::BtcPlaceWriter writer(cfg.btc_index_path,
+      std::string(ROOT_DIR) + "../btc_descriptor/config/config_relocalization.yaml");
+  writer.add(0, Eigen::Isometry3d::Identity(), fixture::cloud("btc_observable"));
+  REQUIRE(writer.finish(cfg.map_path));
+
+  for (bool direct : {false, true}) {
+    auto m = makeTestMapper();
+    ScopedTestClock clock;
+    ros::Time::setNow(ros::Time(10.4375));
+    if (direct) m->direct_bag_path_ = "in-process-test";
+    m->localization_config_ = cfg;
+    m->initializeLocalization();
+    m->world_frame_ = "map";
+    m->geoQuat.w = 1.;
+    m->ekf_finish_once = true;
+    m->slam_mode_ = LIVO;
+    m->img_en = 1;
+    m->img_rate_hz = m->img_time_offset = m->exposure_time_init = 0.;
+    m->startup_warmup_s_ = m->sync_lookahead_s_ = 0.;
+    auto odom = m->nh.advertise<nav_msgs::Odometry>("/test/overload_odom", 10);
+    auto& loc = *m->localization_;
+    loc.committed(9.);
+    for (int i = 0; i <= 10; ++i) loc.updateQuality(goodQuality(9. + .1 * i));
+    REQUIRE(loc.valid());
+
+    // Twelve queued camera cuts, each with two points and two inertial
+    // samples. Cut 13 is deliberately beyond the last IMU sample.
+    PointCloudXYZI::Ptr raw(new PointCloudXYZI);
+    for (int i = 0; i < 32; ++i) {
+      PointType p{};
+      p.intensity = i;
+      p.curvature = i * 1000.f / 64.f;
+      raw->push_back(p);
+    }
+    m->lid_raw_data_buffer.push_back(raw);
+    m->lid_header_time_buffer.push_back(10.);
+    m->first_lidar_header_time_ = m->last_timestamp_lidar = 10.;
+    for (int i = 1; i <= 24; ++i) m->imu_buffer.push_back(imuSample(10. + i / 64.));
+    m->last_timestamp_imu = 10.375;
+    for (int i = 1; i <= 13; ++i) sendImage(*m, 10. + i / 32., 0);
+    auto& measures = m->LidarMeasures;
+    measures.last_lio_update_time = 10.;
+    int points = 0, imus = 0, poses = 0;
+    while (measures.last_lio_update_time < 10.375) {
+      REQUIRE(m->sync_packages(measures) && measures.lio_vio_flg == LIO);
+      const auto& cut = measures.measures.back();
+      const double dt = cut.lio_time - measures.last_lio_update_time;
+      REQUIRE(dt > 0. && dt <= .2);
+      for (const auto& p : *measures.pcl_proc_cur) REQUIRE(p.intensity == points++);
+      for (const auto& imu : cut.imu) REQUIRE(imu->header.stamp.toSec() == 10. + (++imus) / 64.);
+      measures.last_lio_update_time = cut.lio_time;
+      REQUIRE(m->sync_packages(measures) && measures.lio_vio_flg == VIO);
+      REQUIRE(measures.measures.back().vio_time == measures.last_lio_update_time);
+      loc.updateQuality(goodQuality(measures.last_lio_update_time));
+      REQUIRE(m->localizationOutputAllowed() && !m->localizationSensorsStaleLocked());
+      REQUIRE(m->commitEstimate());
+      m->publish_odometry(odom);
+      REQUIRE(m->odomAftMapped.header.stamp.toSec() == measures.last_lio_update_time);
+      ++poses;
+    }
+    REQUIRE(points == 24 && imus == 24);
+    REQUIRE(m->img_buffer.size() == 1 && !m->sync_packages(measures));
+    REQUIRE(poses == (direct ? 12 : 5));
+    REQUIRE(m->camera_queue_evictions_ + poses == 12);
+  }
 }
 
 void FullScanAcrossCameraCuts() {
@@ -783,6 +857,7 @@ int main(int argc,char** argv) {
     {"ImmediateRevocationAndRecovery",ImmediateRevocationAndRecovery},
     {"FreshQueueLog",FreshQueueLog},
     {"FullScanWithOriginalSearch",FullScanWithOriginalSearch},
+    {"LiveBtcCameraBacklog",liveBtcCameraBacklog},
     {"FullScanAcrossCameraCuts",FullScanAcrossCameraCuts},
     {"ProcessedProgressPublished",processedProgress}
   });

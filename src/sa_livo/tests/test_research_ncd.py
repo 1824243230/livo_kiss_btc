@@ -1,5 +1,6 @@
 import sys
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -15,6 +16,47 @@ import research_ncd as study
 
 
 class ResearchTests(unittest.TestCase):
+    def test_btc_requires_two_unambiguous_independent_views(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            fixtures=root/'fixtures'
+            generate(fixtures,731)
+            # Use the production writer to create two identical rooms 30 m apart.
+            env=dict(os.environ,SA_LIVO_FIXTURE_DIR=str(fixtures),SA_LIVO_TEST_OUTPUT=str(root))
+            subprocess.run([str(study.BIN/'btc_relocalization_test'),'--case','repeated_places'],
+                           env=env,check=True,capture_output=True)
+            prior=root/'btc_repeated/map.pcd'
+            source=fixtures/'btc_observable.pcd'
+            room=c.read_cloud(source)
+            cfg=yaml.safe_load((study.PACKAGE/'config/localization.yaml').read_text())['localization']
+            cfg['btc_index_path']='auto'
+            checks={}
+            # From the centre, only one room is visible. Moving right or left
+            # reveals part of the neighbour and distinguishes the two places.
+            for i,dx in enumerate((1.2,2.4,12.,13.,-13.),1):
+                points=np.vstack([room,room+[np.sign(dx)*30.,0.,0.]])-[dx,0.,0.]
+                points=points[np.linalg.norm(points,axis=1)<cfg['query_radius']]
+                path=root/f'view{i}.pcd'
+                write_cloud(path,[tuple(p) for p in points])
+                delta=np.eye(4)
+                delta[0,3]=dx
+                checks[i]=dict(id=i,cloud=str(path),relative=delta.tolist())
+            pairs=[(1,2),(3,4),(3,1),(3,5)]
+            rows=[dict(offset_s=i,cloud=str(source),gravity=[0,0,-1],verification=[checks[a],checks[b]])
+                  for i,(a,b) in enumerate(pairs)]
+            plan=root/'plan.json'
+            c.write_json(plan,dict(map=str(prior),calibration_id='validation',parameters=cfg,queries=rows))
+            out=root/'results.yaml'
+            subprocess.run([str(study.BIN/'ncd_motion_match'),str(plan),str(out)],check=True,capture_output=True)
+            tied,unique,one_view,conflict=yaml.safe_load(out.read_text())
+            for row in (tied,one_view,conflict):
+                self.assertEqual(row['reason'],'ambiguous independent verification',row)
+                self.assertFalse(row['geometry_pass'])
+                self.assertNotIn('pose',row['candidate'])
+            self.assertTrue(unique['geometry_pass'],unique)
+            self.assertEqual(len(unique['hypotheses']),2)
+            self.assertLess(np.linalg.norm(np.array(unique['candidate']['pose'])[:3,3]),.1)
+
     def test_window_motion_and_imu(self):
         t=np.arange(411,dtype=np.int64)*100_000_000
         poses=np.repeat(np.eye(4)[None],len(t),axis=0)

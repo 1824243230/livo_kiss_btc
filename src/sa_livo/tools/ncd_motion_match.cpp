@@ -4,7 +4,10 @@
 #include <thread>
 #include <pcl/io/pcd_io.h>
 #include <yaml-cpp/yaml.h>
+#include <algorithm>
+#include <array>
 #include <chrono>
+#include <optional>
 #include <sys/resource.h>
 #include <fstream>
 #include <iostream>
@@ -109,6 +112,8 @@ loc::Config loadConfig(const YAML::Node& plan) {
   READ(ambiguity_rmse); READ(match_timeout);
   c.whole_map_max_voxels=p["whole_map_max_voxels"].as<int>(c.whole_map_max_voxels);
   c.gravity_search=p["gravity_search"].as<bool>(false);
+  c.btc_index_path=p["btc_index_path"].as<std::string>("");
+  c.btc_top_k=p["btc_top_k"].as<int>(c.btc_top_k);
 #undef READ
   c.validate();
   return c;
@@ -116,12 +121,16 @@ loc::Config loadConfig(const YAML::Node& plan) {
 
 using Prepared=std::shared_ptr<const loc::PreparedRefinement>;
 using PreparedChecks=std::map<std::string,Prepared>;
+using PairErrors=std::array<double,2>;
 bool verify(const loc::MatchResult& candidate, const YAML::Node& verification,
             loc::KissRelocalizer& matcher, const loc::Config& config,
-            const loc::PriorMapManager& map, YAML::Node checks, PreparedChecks* reuse=nullptr,loc::RefinementStats* stats=nullptr) {
+            const loc::PriorMapManager& map, YAML::Node checks, PreparedChecks* reuse=nullptr,
+            loc::RefinementStats* stats=nullptr, PairErrors* errors=nullptr) {
     bool passed=true;
+    std::optional<Eigen::Isometry3d> previous_anchor;
     for(const auto& v:verification) {
-      const auto guess=candidate.T_map_lidar*decodePose(v["relative"]);
+      const auto relative=decodePose(v["relative"]);
+      const auto guess=candidate.T_map_lidar*relative;
       const auto path=v["cloud"].as<std::string>();
       Prepared scan;
       if(reuse) {
@@ -139,12 +148,71 @@ bool verify(const loc::MatchResult& candidate, const YAML::Node& verification,
         const double da=Eigen::AngleAxisd(delta.linear()).angle()*180./loc::kPi;
         check["translation_m"]=dx; check["rotation_deg"]=da;
         consistent=dx<=config.verify_translation && da<=config.verify_rotation_deg;
+        if(map.btcPlaceCount()) {
+          Eigen::Isometry3d anchor;
+          if(const char* reason=loc::verificationCorrection(config,guess,relative,fit.T_map_lidar,
+                 previous_anchor ? &*previous_anchor : nullptr,anchor)) {
+            consistent=false;
+            check["rejection"]=reason;
+          } else {
+            previous_anchor=anchor;
+          }
+        }
+        if(errors) {
+          // Compare the same set of source points at every place. A missing
+          // correspondence contributes the truncation radius, not zero error.
+          const double radius=config.correspondence_distance;
+          const double error=std::sqrt(fit.overlap*fit.rmse*fit.rmse+(1.-fit.overlap)*radius*radius);
+          if(consistent) errors->at(checks.size())=error;
+          check["clipped_rmse_m"]=error;
+        }
       }
       check["consistent"]=consistent;
       passed=passed && consistent;
       checks.push_back(check);
     }
     return passed;
+}
+
+void resolveBtcAmbiguity(const std::vector<loc::MatchResult>& candidates,
+                         const YAML::Node& verification, loc::KissRelocalizer& matcher,
+                         const loc::Config& config, const loc::PriorMapManager& map,
+                         YAML::Node out) {
+  PreparedChecks prepared;
+  std::vector<PairErrors> errors(candidates.size());
+  std::vector<size_t> survivors;
+  for(size_t i=0;i<candidates.size();++i) {
+    errors[i].fill(std::numeric_limits<double>::infinity());
+    auto hypothesis=metrics(candidates[i]);
+    const bool passed=verify(candidates[i],verification,matcher,config,map,
+                             hypothesis["verification"],&prepared,nullptr,&errors[i]);
+    hypothesis["survives"]=passed;
+    out["hypotheses"].push_back(hypothesis);
+    if(passed) survivors.push_back(i);
+  }
+  if(survivors.empty()) {
+    out["reason"]="independent verification failed";
+    return;
+  }
+  // Both independent views must favor the same place by the configured
+  // ambiguity margin. Never resolve a tie using BTC order or the query fit.
+  const auto winner=*std::min_element(survivors.begin(),survivors.end(),
+    [&](size_t a,size_t b){return errors[a][0]<errors[b][0];});
+  // A place rejected in one view may still contradict the winner in the other.
+  for(size_t i=0;i<candidates.size();++i) {
+    if(i==winner) continue;
+    for(size_t view=0;view<errors[i].size();++view) {
+      if(errors[i][view]-errors[winner][view]<config.ambiguity_rmse) {
+        out["reason"]="ambiguous independent verification";
+        return;
+      }
+    }
+  }
+  out["selected_hypothesis"]=winner;
+  out["candidate"]=metrics(candidates[winner]);
+  out["verification"]=YAML::Clone(out["hypotheses"][winner]["verification"]);
+  out["geometry_pass"]=true;
+  out["reason"]="two independent submaps resolved ambiguity";
 }
 
 YAML::Node studyQuery(const YAML::Node& row,const loc::Config& config,
@@ -316,17 +384,33 @@ YAML::Node query(const YAML::Node& row,const loc::Config& config,const loc::Prio
     const auto source=row["cloud"].as<std::string>();
     if(verification.size()!=2) throw std::invalid_argument("two verification clouds required");
     std::set<std::string> paths{source};
+    std::set<int> ids;
     for(const auto& v:verification)
-      if(!paths.insert(v["cloud"].as<std::string>()).second) throw std::invalid_argument("reused verification cloud");
+      if(!paths.insert(v["cloud"].as<std::string>()).second || (v["id"] && !ids.insert(v["id"].as<int>()).second))
+        throw std::invalid_argument("reused verification cloud");
     const auto g=row["gravity"].as<std::vector<double>>();
     if(g.size()!=3) throw std::invalid_argument("invalid gravity");
     loc::KissRelocalizer matcher(config);
     const std::atomic<bool> cancel{false};
     const auto cloud=loadCloud(source,config);
     auto start=Clock::now();
-    auto candidate=matcher.match(cloud,map,Eigen::Vector3d(g[0],g[1],g[2]),cancel);
+    loc::SearchTrace trace;
+    auto candidate=matcher.matchTraced(cloud,map,Eigen::Vector3d(g[0],g[1],g[2]),cancel,nullptr,
+                                       map.btcPlaceCount() ? &trace : nullptr);
     out["search_seconds"]=std::chrono::duration<double>(Clock::now()-start).count();
+    for(const auto& job:trace.work) {
+      YAML::Node place;
+      place["id"]=job.tile;
+      place["score"]=job.btc_score;
+      place["result"]=job.residual;
+      out["btc_candidates"].push_back(place);
+    }
     out["candidate"]=metrics(candidate);
+    if(!candidate.success && candidate.search_complete && trace.complete && trace.candidates.size()>1) {
+      out["search_reason"]=candidate.reason;
+      resolveBtcAmbiguity(trace.candidates,verification,matcher,config,map,out);
+      return out;
+    }
     if(!candidate.success) {out["reason"]=candidate.reason; return out;}
     bool passed=verify(candidate, verification, matcher, config, map, out["verification"]);
     out["geometry_pass"]=passed;

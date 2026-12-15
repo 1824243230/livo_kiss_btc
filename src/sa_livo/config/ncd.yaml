@@ -143,6 +143,8 @@ pcd_save:
 # Ouster submaps from the Quad runs. BTC proposes places; dense LiDAR
 # measurements and agreement across distinct submaps authorize graph edges.
 loop_closure:
+  # Ouster IMU shares the OS sensor axes. Only used at offline map finalization.
+  lidar_imu_topic: "/os_cloud_node/imu"
   # The Quad revisit protocol defines a place by anchor separation as well as overlap.
   max_anchor_distance_m: 8.0
   btc_similarity: 0.60

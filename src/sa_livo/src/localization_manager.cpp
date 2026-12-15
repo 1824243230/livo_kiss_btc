@@ -212,7 +212,7 @@ void writeSearch(std::ostream& out,const SearchTrace& trace,const MatchResult& r
   out<<",\"jobs\":";
   array(out,trace.work,[&](const auto& w){
     out<<"{\"tile\":"<<w.tile<<",\"depth\":"<<w.depth<<",\"residual\":"<<quote(w.residual)
-       <<",\"points\":"<<w.points<<",\"parent\":"<<w.parent<<",\"levels\":";
+       <<",\"points\":"<<w.points<<",\"parent\":"<<w.parent<<",\"btc_score\":"<<w.btc_score<<",\"levels\":";
     array(out,w.levels,[&](const auto& l){out<<quote(l);});
     out<<'}';
   });
@@ -292,7 +292,6 @@ RelocalizationManager::RelocalizationManager(const Config& config, std::shared_p
     : config_(config),map_(std::move(map)),R_imu_lidar_(rotation),matcher_(config),
       match_function_(std::move(match_function)),monitor_(config) {
   config_.validate();
-  retry_after_=std::chrono::steady_clock::now();
 }
 RelocalizationManager::~RelocalizationManager() {
   try {invalidate("manager shutdown");} catch(...) {if(cancel_)cancel_->store(true);}
@@ -327,7 +326,7 @@ void RelocalizationManager::invalidate(const std::string& reason) {
 }
 void RelocalizationManager::request(const std::string& reason) {
   invalidate(reason); monitor_.reset(); attempts_=0;
-  state_=collectingState(); reason_=reason; retry_after_=std::chrono::steady_clock::now();
+  state_=collectingState(); reason_=reason; retry_after_=-1.;
 }
 void RelocalizationManager::clockReset() {
   request("timestamp rollback: discarded old task and history"); last_stamp_=-1;
@@ -343,10 +342,14 @@ void RelocalizationManager::rejectPacket(double stamp,const std::string& reason)
   last_stamp_=processed_stamp_=stamp;
   sensorWait(reason);
 }
+double RelocalizationManager::retryClock() const {
+  if(config_.retry_by_stamp) return processed_stamp_;
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 void RelocalizationManager::failed(const std::string& reason) {
   invalidate(reason); reason_=reason;
   state_=attempts_>=config_.max_attempts ? State::FAILED : collectingState();
-  retry_after_=std::chrono::steady_clock::now()+std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(config_.retry_delay));
+  retry_after_=retryClock()+config_.retry_delay;
 }
 void RelocalizationManager::poll() {
   if((config_.async_verify_en || config_.direction_check_en) &&
@@ -520,6 +523,7 @@ bool RelocalizationManager::trackMotion(Packet& packet,Eigen::Isometry3d& relati
   Eigen::Isometry3d predicted=local_pose_;
   const bool collecting=config_.multi_hypothesis_en && config_.motion_query && state_==State::COLLECTING;
   const bool inertial=config_.multi_hypothesis_en && config_.direction_check_en && config_.motion_query;
+  const bool btc_motion=config_.motion_query && map_ && map_->btcPlaceCount()>0;
   const bool estimate_gravity=collecting || (inertial && !motion_.gravityReliable());
   GravityInterval interval;
   const Eigen::Vector3d lever=R_imu_lidar_.transpose()*packet.imu_to_lidar;
@@ -541,7 +545,7 @@ bool RelocalizationManager::trackMotion(Packet& packet,Eigen::Isometry3d& relati
   const bool wider=scale>1.;
   const double radius=scale*config_.query_radius;
   std::optional<TimedSweep> timed;
-  if(inertial && (!anchor_ || first_sweep_) && !packet.point_time_from_end.empty()) {
+  if((inertial || btc_motion) && (!anchor_ || first_sweep_) && !packet.point_time_from_end.empty()) {
     timed.emplace();
     for(size_t k=0;k<packet.cloud.size();++k) {
       if(packet.cloud[k].getVector3fMap().squaredNorm()>radius*radius)continue;
@@ -576,7 +580,20 @@ bool RelocalizationManager::trackMotion(Packet& packet,Eigen::Isometry3d& relati
     predicted.linear()=local_pose_.linear()*Eigen::AngleAxisd(speed*dt,axis).toRotationMatrix();
     predicted.translation()+=local_velocity_*dt;
   }
-  auto fit=matcher_.refine(packet.cloud,*anchor_,predicted);
+  // The BTC query is frozen while KISS is running. Rebuilding a fine GICP
+  // tree for an ever growing local map on every intervening sweep can let
+  // the live LiDAR queue overflow before the search returns. Use a bounded
+  // voxel size for motion prediction only. Keep the original points for the
+  // two independent verifications and retry sparse/failed fits at full detail.
+  const bool propagating=btc_motion && !config_.multi_hypothesis_en && state_==State::RELOCALIZING;
+  MatchResult fit;
+  if(propagating && config_.kiss_resolution>config_.fine_resolution) {
+    Config motion=config_;
+    motion.fine_resolution=std::min(config_.kiss_resolution,2.*config_.fine_resolution);
+    const auto target=filteredCloud(*anchor_,motion.fine_resolution);
+    fit=KissRelocalizer(motion).refine(packet.cloud,target,predicted);
+  }
+  if(!fit.success) fit=matcher_.refine(packet.cloud,*anchor_,predicted);
   if(first_sweep_ && timed && fit.success) {
     // Both angular-only sweeps were measured with the same missing
     // translation. Use their relative motion to deskew BOTH, then refit.
@@ -672,7 +689,7 @@ bool RelocalizationManager::trackMotion(Packet& packet,Eigen::Isometry3d& relati
     motion_.velocity=local_velocity_;motion_.pose=relative;motion_.stamp=packet.stamp;
     motion_.velocity_variance=fit.covariance.bottomRightCorner<3,3>().trace()/(dt*dt)+
         dt*dt*(motion_.bias_variance+std::min(1.,motion_.gravity_variance));
-  } else if (config_.motion_query) {
+  } else if (config_.motion_query && !btc_motion) {
     // Fit the unknown initial speed over a short window. Then use a critically
     // damped alpha-beta filter to limit prediction noise along a sparse corridor.
     constexpr double response_seconds=.35;
@@ -684,8 +701,9 @@ bool RelocalizationManager::trackMotion(Packet& packet,Eigen::Isometry3d& relati
     relative.translation()=predicted.translation()+alpha*innovation;
     local_velocity_+=beta*innovation/dt;
   } else {
-    // A stationary query already has a multi-scan reference. Follow its measured
-    // motion directly so acceleration from rest does not smear this reference.
+    // Keep the measured translation for the deskewed BTC query and for
+    // motion after a stationary start. Filtering positions here lags turns
+    // and inserts the same biased points into the next local reference.
     local_velocity_=(relative.translation()-local_pose_.translation())/dt;
   }
   local_pose_=relative;
@@ -1102,7 +1120,7 @@ bool RelocalizationManager::ingest(const Packet& input) {
   }
   // Start a fresh moving query when the worker is available. A query collected
   // during backoff can be several seconds behind the sensor by launch time.
-  if (state_==State::COLLECTING && (workerBusy() || std::chrono::steady_clock::now()<retry_after_)) return false;
+  if (state_==State::COLLECTING && (workerBusy() || retryClock()<retry_after_)) return false;
   if(state_==State::COLLECTING && corridor_==Corridor::Restarting) {
     if(!input.scan_id || double(input.scan_id)*1.e-9<verify_stamp_-1.e-6)return false;
     corridor_=Corridor::Unchecked;
@@ -1180,7 +1198,7 @@ bool RelocalizationManager::ingest(const Packet& input) {
     }
     return false;
   }
-  if(workerBusy() || std::chrono::steady_clock::now()<retry_after_) return false;
+  if(workerBusy() || retryClock()<retry_after_) return false;
   if (!config_.motion_query && config_.continue_after_motion) {
     // Seed the local tracker from the verified stationary window. Preserve its
     // gravity in the query frame even if the platform accelerates during search.
@@ -1230,9 +1248,11 @@ bool RelocalizationManager::ingest(const Packet& input) {
       metadata<<"specific_force_axis: ["<<proposal_axis.x()<<", "<<proposal_axis.y()<<", "<<proposal_axis.z()<<"]\n";
     if (!metadata) throw std::runtime_error("cannot record localization query metadata");
   }
+  reason_=map_ && map_->btcPlaceCount() ? "searching BTC submaps with KISS-Matcher and small_gicp" :
+                                          "searching complete prior map";
   if(!config_.query_record_dir.empty()) {
     trace_=std::make_shared<SearchTrace>();
-    logEvent("launch","searching complete prior map",launch_stamp_,last_scan_id_);
+    logEvent("launch",reason_,launch_stamp_,last_scan_id_);
   }
   const Eigen::Vector3d hint=hint_; const bool have_hint=have_hint_;
   future_=std::async(std::launch::async,[source,map,token,config,function,gravity,proposal_axis,hint,have_hint,trace=trace_]() {
@@ -1241,7 +1261,7 @@ bool RelocalizationManager::ingest(const Packet& input) {
     plan.proposal_axis=proposal_axis;
     return KissRelocalizer(config).matchPlanned(*source,*map,gravity,*token,have_hint ? &hint : nullptr,plan,trace.get());
   });
-  state_=State::RELOCALIZING; reason_="searching complete prior map";
+  state_=State::RELOCALIZING;
   return false;
 }
 void RelocalizationManager::committed(double stamp) {
@@ -1259,7 +1279,7 @@ void RelocalizationManager::updateQuality(const Quality& q) {
   state_=next; reason_=monitor_.reason();
   if(next==State::LOST) {
     invalidate();
-    retry_after_=std::chrono::steady_clock::now();
+    retry_after_=-1.;
     if(attempts_>=config_.max_attempts) state_=State::FAILED;
   }
   // Only a trusted map pose closes the current localization episode.

@@ -1,4 +1,5 @@
 loop_closure:
+  lidar_imu_topic: ""
   # Reset profile-specific settings when the same ROS master is reused.
   proximity_radius_m: 0.0
   max_anchor_distance_m: 0.

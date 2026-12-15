@@ -1,5 +1,6 @@
 #include "loop_closure.h"
 #include "loop_map_export.h"
+#include "btc_place_index.h"
 #include <btc.h>
 #include <pcl/common/transforms.h>
 #include <pcl/io/pcd_io.h>
@@ -37,6 +38,7 @@ LoopConfig loadLoopConfig(const ros::NodeHandle &node,const std::string &out,boo
   node.param("loop_closure/btc_enabled",c.btc_enabled,true);
   node.param("loop_closure/multi_source_en",c.multi_source_en,false);
   node.param("loop_closure/btc_config",c.btc_config,std::string());
+  node.param("loop_closure/btc_place_config",c.btc_place_config,std::string());
   node.param("loop_closure/queue_limit",c.queue_limit,32);
   node.param("loop_closure/submap_seconds",c.submap_seconds,1.0);
   node.param("loop_closure/submap_distance",c.submap_distance,2.0);
@@ -92,6 +94,8 @@ struct LoopClosureBackend::Impl {
   size_t optimized_nodes=0;
   struct Frame {double time;Pose raw;};
   std::vector<Frame> frames;
+  std::vector<AccelerationSample> auxiliary_imu;
+  Eigen::Vector3d refined_gravity=Eigen::Vector3d::Zero();
   std::vector<std::string> clouds;
   struct AnchorClock { int64_t header, correction; bool complete; };
   struct Submap {
@@ -229,6 +233,29 @@ struct LoopClosureBackend::Impl {
     Cloud::Ptr cloud(new Cloud);
     if(pcl::io::loadPCDFile(clouds.at(id),*cloud)<0) throw std::runtime_error("Cannot read submap");
     return cloud;
+  }
+  void exportBtcPlaces() const {
+    if(cfg.btc_place_config.empty() || graph.nodes.empty()) return;
+    const std::string map_path=cfg.output_dir+"/optimized_map.pcd";
+    sa_localization::BtcPlaceWriter writer(map_path+".btc",cfg.btc_place_config);
+    const Pose T_lidar_imu=cfg.T_imu_lidar.inverse();
+    for(size_t i=0;i<graph.nodes.size();++i) {
+      if(!anchor_clocks.at(i).complete) continue;
+      // The mapping backend anchors clouds at the IMU, while the localization
+      // query is accumulated at the LiDAR. Use the same sensor axes for BTC.
+      const auto local=loadCloud(i);
+      sa_localization::Cloud lidar;
+      lidar.reserve(local->size());
+      for(const auto& point:*local) {
+        const Eigen::Vector3d p=T_lidar_imu*point.getVector3fMap().cast<double>();
+        lidar.emplace_back(p.x(),p.y(),p.z());
+      }
+      writer.add(i,graph.nodes[i].optimized*cfg.T_imu_lidar,lidar);
+    }
+    if(writer.finish(map_path))
+      ROS_INFO("[ BTC ] saved fixed-map place index %s.btc",map_path.c_str());
+    else
+      ROS_WARN("[ BTC ] no complete submap yielded triangles, saved PCD without a place index");
   }
   void logLoop(int i,int j,double score,size_t triangles,const Verification &v,bool pass,const std::string &reason,const Evidence& e) {
     loops<<std::setprecision(12)<<i<<','<<j<<','<<graph.nodes.at(i).stamp<<','<<score<<','<<triangles<<','
@@ -680,6 +707,38 @@ struct LoopClosureBackend::Impl {
       if(edge.loop) solve("single_"+std::to_string(edge.a)+"_"+std::to_string(edge.b),&edge,false);
     solve("all",nullptr,true);
   }
+  void refineWithAuxiliaryImu() {
+    if(auxiliary_imu.empty() || !cfg.offline || accuracy_graph || export_research_ablation) return;
+    std::vector<TimedPose> track;
+    track.reserve(frames.size());
+    for(const auto& f:frames) track.push_back({f.time,graph.correctionAt(f.time)*f.raw});
+    const auto result=refineInertialAnchors(track,auxiliary_imu,graph.nodes);
+    if(!result.reason.empty()) {
+      ROS_WARN("[ Mapping ] auxiliary IMU refinement skipped: %s",result.reason.c_str());
+      return;
+    }
+    // A reversed sensor axis also gives a plausible gravity magnitude. Check
+    // the direction before modifying any pose or exporting the new gravity.
+    if(!(gravity_direction.dot(result.gravity.normalized())>=std::cos(10.*M_PI/180.))) {
+      ROS_WARN("[ Mapping ] auxiliary IMU disagrees with primary gravity or primary gravity is unavailable");
+      return;
+    }
+    std::ofstream audit(cfg.output_dir+"/inertial_refinement.csv");
+    audit<<"id,stamp,dx,dy,dz,tilt_rad\n"<<std::setprecision(17);
+    for(size_t i=0;i<graph.nodes.size();++i) {
+      auto& n=graph.nodes[i];
+      const auto& pose=result.anchors.at(i);
+      const Eigen::Vector3d d=pose.translation()-n.optimized.translation();
+      audit<<i<<','<<n.stamp<<','<<d.x()<<','<<d.y()<<','<<d.z()<<','
+           <<Eigen::AngleAxisd(pose.linear()*n.optimized.linear().transpose()).angle()<<'\n';
+      n.optimized=pose;
+    }
+    audit.close();
+    if(!audit) throw std::runtime_error("cannot write inertial refinement audit");
+    refined_gravity=result.gravity;
+    ROS_INFO("[ Mapping ] refined %zu anchors using %zu auxiliary IMU samples",
+             graph.nodes.size(),auxiliary_imu.size());
+  }
   void exportResults() {
     // Residuals on nodes appended after the last loop (including IMU tilt)
     // have not participated in an incremental solve. Finalize the same graph
@@ -724,6 +783,7 @@ struct LoopClosureBackend::Impl {
       if(!out) throw std::runtime_error("Cannot write loop information audit");
     }
     if(export_research_ablation) exportAblations();
+    refineWithAuxiliaryImu();
     std::ofstream trajectory(cfg.output_dir+"/optimized_trajectory.tum"),nodes(cfg.output_dir+"/submaps.csv"),edges(cfg.output_dir+"/graph_edges.csv");
     if(!trajectory || !nodes || !edges) throw std::runtime_error("Cannot export graph");
     for(const auto &f:frames) writePose(trajectory,f.time,graph.correctionAt(f.time)*f.raw);
@@ -745,6 +805,7 @@ struct LoopClosureBackend::Impl {
     for(const auto &e:graph.edges){Eigen::Quaterniond q(e.measurement.linear());edges<<e.a<<','<<e.b<<','<<e.loop;for(int k=0;k<3;++k)edges<<','<<e.measurement.translation()(k);edges<<','<<q.x()<<','<<q.y()<<','<<q.z()<<','<<q.w()<<'\n';}
     publishGraph(true);
     map_export->finish();
+    exportBtcPlaces();
     publishStatus(0,true);
     std::ofstream summary(cfg.output_dir+"/backend_summary.json");
     summary<<"{\"submaps\":"<<graph.nodes.size()<<",\"loop_edges\":"<<accepted<<",\"skipped_frames\":"<<skipped<<",\"withheld_frames\":"<<withheld<<",\"queue_unit\":\"submaps\",\"max_queue\":"<<max_queue<<",\"frames\":"<<frames.size()<<",\"optimized_nodes\":"<<optimized_nodes<<",\"finished\":true}\n";
@@ -798,6 +859,14 @@ void LoopClosureBackend::submit(const FrontendSnapshot &input) {
     throw;
   }
   lock.unlock();p.condition.notify_all();
+}
+void LoopClosureBackend::setAuxiliaryImu(std::vector<AccelerationSample> samples) {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  if(impl_->stopping) throw std::runtime_error("Auxiliary IMU after loop shutdown");
+  impl_->auxiliary_imu=std::move(samples);
+}
+Eigen::Vector3d LoopClosureBackend::refinedGravity() const {
+  return impl_->refined_gravity;
 }
 void LoopClosureBackend::finish() {
   auto &p=*impl_;

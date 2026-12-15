@@ -211,6 +211,8 @@ void down_sampling_voxel(pcl::PointCloud<pcl::PointXYZI> &pl_feat,
 
 void load_config_setting(std::string &config_file,
                          ConfigSetting &config_setting);
+void load_config_setting(const cv::FileStorage &settings,
+                         ConfigSetting &config_setting);
 
 double binary_similarity(const BinaryDescriptor &b1,
                          const BinaryDescriptor &b2);
@@ -380,6 +382,10 @@ class BtcDescManager {
   // add descriptors to database
   void AddBtcDescs(const std::vector<BTC> &btcs_vec);
 
+  // Retrieval against a fixed database. Frames are independent of the query
+  // session, so neither a temporal exclusion nor a query history is needed.
+  std::vector<double> placeVotes(const std::vector<BTC>& query, size_t places) const;
+
   // Geometrical optimization by plane-to-plane icp
   bool PlaneGeomrtricIcp(
       const pcl::PointCloud<pcl::PointXYZINormal>::Ptr &source_cloud,
@@ -424,6 +430,9 @@ class BtcDescManager {
   // build BTCs from corner points.
   void generate_btc(const std::vector<BinaryDescriptor> &binary_list,
                     const int &frame_id, std::vector<BTC> &btc_list);
+
+  template<class Eligible, class Hit>
+  void visitMatches(const BTC& query, Eligible eligible, Hit hit) const;
 
   // Select a specified number of candidate frames according to the number of
   // BtcDescs rough matches

@@ -3,6 +3,9 @@
   <arg name="direct_bag_path" default="" doc="Read this bag directly. Leave empty to subscribe to ROS topics." />
   <arg name="map_path" default="" doc="Set to a prior PCD for localization. Leave empty for mapping." />
   <arg name="loop_enabled" default="false" doc="Enable loop closure during mapping." />
+  <arg name="btc_index_path" default="" />
+  <arg name="btc_top_k" default="" />
+  <arg name="save_relocalization_queries" default="" />
   <arg name="localization_img_rate_hz" default="0" doc="Use native camera timestamps; a positive value explicitly enables image subsampling." />
   <arg name="save_pcd" default="" doc="Override front-end PCD saving in mapping mode." />
   <arg name="seq_name" default="" doc="Override the sequence name used in front-end output files." />
@@ -33,6 +36,9 @@
     <arg name="img_rate_hz" value="$(arg localization_img_rate_hz)" />
     <arg name="direct_bag_path" value="$(arg direct_bag_path)" />
     <arg name="map_path" value="$(arg map_path)" />
+    <arg name="btc_index_path" value="$(arg btc_index_path)" />
+    <arg name="btc_top_k" value="$(arg btc_top_k)" />
+    <arg name="save_relocalization_queries" value="$(arg save_relocalization_queries)" />
     <arg name="calibration_id" value="$(arg calibration_id)" />
     <arg name="output_dir" value="$(arg output_dir)" />
     <arg name="use_rviz" value="$(arg use_rviz)" />

@@ -7,6 +7,58 @@
 
 using namespace sa_loop;
 namespace {
+void auxiliary_imu_refinement() {
+  const Eigen::Vector3d up=Eigen::Vector3d(1.,0.,4.).normalized();
+  const Eigen::Vector3d forward=Eigen::Vector3d::UnitY();
+  std::vector<TimedPose> poses;
+  std::vector<AccelerationSample> samples;
+  std::vector<GraphNode> nodes;
+  // Turning under constant acceleration. Subtracting odometric Δv should
+  // leave gravity alone, even at coincident IMU and trajectory timestamps.
+  for(int i=0;i<=2000;++i) {
+    const double t=.01*i;
+    Pose p=Pose::Identity();
+    p.linear()=Eigen::AngleAxisd(.4*t,up).toRotationMatrix();
+    p.translation()=.125*t*t*forward;
+    if(i%5==0) poses.push_back({t,p});
+    if(i%500==0) nodes.push_back({t,p,p});
+    samples.push_back({t,p.linear().transpose()*(9.81*up+.25*forward)});
+  }
+  auto result=refineInertialAnchors(poses,samples,nodes);
+  REQUIRE(result.reason.empty() && result.anchors.size()==nodes.size());
+  REQUIRE((result.gravity+9.81*up).norm()<1.e-8);
+  for(size_t i=0;i<nodes.size();++i)
+    REQUIRE(result.anchors[i].matrix().isApprox(nodes[i].optimized.matrix(),1.e-8));
+  // If only the estimated trajectory oscillates, its second derivative must
+  // not feed back into an even larger height error.
+  auto drifting=poses;
+  for(auto& p:drifting) p.pose.translation()+=.15*std::sin(p.stamp)*up;
+  result=refineInertialAnchors(drifting,samples,nodes);
+  REQUIRE(result.reason.empty() && result.anchors.size()==nodes.size());
+  for(size_t i=0;i<nodes.size();++i)
+    REQUIRE((result.anchors[i].translation()-nodes[i].optimized.translation()).norm()<1.e-8);
+  for(int i=0;i<=2000;++i) {
+    const double t=.01*i;
+    const Eigen::AngleAxisd R(.4*t,up);
+    samples[i].force+=R.inverse()*(std::sin(M_PI*t/10.)*(.3*up+.15*forward));
+  }
+  result=refineInertialAnchors(poses,samples,nodes);
+  REQUIRE(result.reason.empty() && result.anchors.size()==nodes.size());
+  for(int i:{1,3}) {
+    REQUIRE(validPose(result.anchors[i]));
+    const Eigen::Vector3d delta=result.anchors[i].translation()-nodes[i].optimized.translation();
+    REQUIRE((delta-(i==1?.1:-.1)*up).norm()<1.e-8);
+    const auto change=result.anchors[i].linear()*nodes[i].optimized.linear().transpose();
+    REQUIRE((i==1?1.:-1.)*(change*up).dot(forward)<-.001);
+  }
+  auto broken=samples;
+  broken.erase(broken.begin()+750,broken.begin()+810);
+  REQUIRE(refineInertialAnchors(poses,broken,nodes).anchors.empty());
+  samples[1000].force.x()=std::numeric_limits<double>::quiet_NaN();
+  REQUIRE(refineInertialAnchors(poses,samples,nodes).anchors.empty());
+  REQUIRE(refineInertialAnchors(poses,{},nodes).anchors.empty());
+}
+
 Pose translated(double x) {Pose p=Pose::Identity();p.translation().x()=x;return p;}
 bool poseClose(const Pose& a,const Pose& b,double translation=.2,double rotation=3.*M_PI/180) {
   return validPose(a) && validPose(b) && (a.translation()-b.translation()).norm()<=translation &&
@@ -901,6 +953,7 @@ int main(int argc,char** argv) {
     {"NoLoopJointRecovery",offline_test::NoLoopJointRecovery},
     {"PreserveTurnsAndNullspace",offline_test::PreserveTurnsAndNullspace},
     {"btc_bucket_matches_oracle",btc_bucket_matches_oracle},
+    {"auxiliary_imu_refinement",auxiliary_imu_refinement},
     {"btc_local_support_before_budget",btc_local_support_before_budget},
     {"btc_half_open_voxels_and_retry",btc_half_open_voxels_and_retry},
     {"eligible_btc_hypothesis_reaches_backend",eligible_btc_hypothesis_reaches_backend},

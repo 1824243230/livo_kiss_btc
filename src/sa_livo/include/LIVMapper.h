@@ -18,6 +18,7 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 #define LIV_MAPPER_H
 
 #include "IMU_Processing.h"
+#include <functional>
 #include <optional>
 #include "vio.h"
 #include "sa_vio.h"
@@ -78,7 +79,7 @@ public:
   void publishLocalizationStatus(bool force = false);
   void publishLocalizationProgress();
   bool requestRelocalization(std_srvs::Trigger::Request&, std_srvs::Trigger::Response&);
-  void saveMapMetadata(const std::string& pcd_path) const;
+  void saveMapMetadata(const std::string& pcd_path, const Eigen::Vector3d* map_gravity=nullptr) const;
   bool localizationOutputAllowed() const;
   
   bool sync_packages(LidarMeasureGroup &meas);
@@ -122,6 +123,7 @@ public:
   void imu_cbk(const sensor_msgs::Imu::ConstPtr &msg_in);
   void img_cbk(const sensor_msgs::Image::ConstPtr &msg_in);
   void img_compressed_cbk(const sensor_msgs::CompressedImage::ConstPtr &msg_in);
+  void queueCameraImage(const ros::Time& stamp, const std::function<cv::Mat()>& decode);
   void img2_cbk(const sensor_msgs::Image::ConstPtr &msg_in);
   bool popImg2AtTime(double t, cv::Mat &out);
   void publish_img_rgb(const image_transport::Publisher &pubImage, SAVioManagerPtr sa_vio);

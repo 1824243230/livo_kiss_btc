@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "ncd_search_trace.h"
+#include "btc_place_index.h"
 #include <pcl/common/common.h>
 #include "gicp_target_search.h"
 #include "residual_feature_cache.h"
@@ -370,8 +371,21 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
     }
     stage(-1,-1,failure.gravity_status);
   }
-  stage(-1,-1,"source_features");
   tbb::global_control thread_limit(tbb::global_control::max_allowed_parallelism, config_.threads);
+  std::vector<BtcPlace> places;
+  if(map.btc_index_) {
+    if(expired()) return timed_out();
+    stage(-1,-1,"btc_retrieval");
+    places=map.btc_index_->query(source,config_.btc_top_k);
+    if(expired()) return timed_out();
+    if(places.empty()) {
+      failure.reason="BTC found no matching submap";
+      failure.search_complete=true;
+      if(trace) trace->complete=true;
+      return failure;
+    }
+  }
+  stage(-1,-1,"source_features");
   std::vector<std::pair<double,detail::FeatureSet>> source_pyramid;
   for(double factor:detail::feature_scales) {
     if(expired()) return timed_out();
@@ -451,6 +465,7 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
     MatchResult best;
     bool local_fallback=false;
     std::vector<MatchResult> footprints;
+    std::shared_ptr<const PreparedRefinement> submap_refinement;
   };
   std::vector<Search> searches;
   using Work=std::pair<size_t,size_t>;
@@ -471,7 +486,12 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
       entry.feature_work.resize(levels);
     }
   };
+  for(const auto& place:places) {
+    add(place.cloud,0,-1,place.id);
+    if(trace) trace->work.back().btc_score=place.score;
+  }
   for(size_t index:order) add(map.tiles()[index],0,int(index),int(index));
+  const size_t root_count=searches.size();
   const bool round_robin=plan.round_robin;
   for(size_t j=0;j<searches.size();++j)
     for(size_t l=0;l<(round_robin?1:levels);++l) queue.emplace_back(j,l);
@@ -671,6 +691,9 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
       for(const auto& p:support) {const Eigen::Vector3d d=p-mean;covariance+=d*d.transpose();}
       Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> spectrum(covariance);
       if(spectrum.info()!=Eigen::Success || spectrum.eigenvalues()[1]<=1e-8*std::max(1.,spectrum.eigenvalues()[2])) return "degenerate coarse support";
+      // KISS solved T_submap_lidar. GICP and independent verification both
+      // use map coordinates, including the optimized rotation of this anchor.
+      if(map.btc_index_) guess=places.at(job).T_map_submap*guess;
       auto evaluateHeading=[&](const Eigen::Isometry3d& seed,bool reverse)->std::string {
         if(config_.direction_check_en && direction_trials++>=plan.max_direction_trials) {
           incomplete="direction trial capacity truncated";
@@ -679,13 +702,23 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
         // The feature pose is only an initialization. Apply the unchanged gravity
         // gate to the refined pose, so a recoverable coarse tilt is not rejected.
         if(expired()) return "timeout";
-        if(!plan.reuse_refinement || !refinement) {
+        auto& context=map.btc_index_ ? search.submap_refinement : refinement;
+        if(!plan.reuse_refinement || !context) {
           stage(job,level,"prepare_refinement");
-          refinement=prepare(source,map,plan.reuse_refinement,plan.refinement_stats);
+          if(map.btc_index_) {
+            // Score overlap against the retrieved observation. Points from
+            // unrelated parts of the fused map must not support this place.
+            Cloud::Ptr world(new Cloud);
+            pcl::transformPointCloud(*tile,*world,places.at(job).T_map_submap.matrix().cast<float>());
+            auto target=std::make_shared<detail::RefinementTarget>(config_,world,true);
+            context=std::make_shared<PreparedRefinement>(config_,source,target);
+          } else {
+            context=prepare(source,map,plan.reuse_refinement,plan.refinement_stats);
+          }
         }
         if(expired()) return "timeout";
         stage(job,level,"gicp");
-        auto candidate = refine(*refinement,seed,true,plan.refinement_stats);
+        auto candidate = refine(*context,seed,true,plan.refinement_stats);
         if(trace)
           trace->proposals.push_back({int(job),int(level),support.size(),reverse,seed,candidate});
         best_inliers=std::max(best_inliers,size_t(candidate.inliers));
@@ -745,11 +778,17 @@ MatchResult KissRelocalizer::matchPlanned(const Cloud& source,const PriorMapMana
       // Schedule supported blocks first, after the first pass over all tiles.
       if(queue.empty() || queue.front().second!=0) {
         for(bool supported:{true,false})
-          for(size_t j=0;j<order.size();++j) if(searches[j].best.success==supported)
+          for(size_t j=0;j<root_count;++j) if(searches[j].best.success==supported)
             for(size_t l=1;l<levels;++l) queue.emplace_back(j,l);
       }
     }
     if(search.levels_done<levels) continue;
+    if(map.btc_index_) {
+      // All scales for this local submap have been checked.
+      search.submap_refinement.reset();
+      if(trace) trace->work[job].residual=search.best.success ? "BTC verified" : "BTC rejected";
+      continue;
+    }
     if(!search.best.success) {
       if(depth==0 && !search.local_fallback && map.feature_index_->local_targets.size()==1) {
         // The original grid has no seed. Retry in the map's intrinsic origin

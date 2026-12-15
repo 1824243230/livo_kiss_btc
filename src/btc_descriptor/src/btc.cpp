@@ -31,6 +31,12 @@ void load_config_setting(std::string &config_file,
     throw std::runtime_error("Cannot open BTC configuration: " + config_file);
   }
 
+  load_config_setting(fSettings, config_setting);
+  std::cout << "Sucessfully load config file:" << config_file << std::endl;
+}
+
+void load_config_setting(const cv::FileStorage &fSettings,
+                         ConfigSetting &config_setting) {
   // for binary descriptor
   config_setting.useful_corner_num_ = fSettings["useful_corner_num"];
   config_setting.plane_merge_normal_thre_ =
@@ -71,7 +77,6 @@ void load_config_setting(std::string &config_file,
       config_setting.useful_corner_num_<3 || config_setting.candidate_num_<1)
     throw std::invalid_argument("Invalid BTC configuration");
 
-  std::cout << "Sucessfully load config file:" << config_file << std::endl;
 }
 
 void down_sampling_voxel(pcl::PointCloud<pcl::PointXYZI> &pl_feat,
@@ -1600,6 +1605,71 @@ void BtcDescManager::generate_btc(
   }
 }
 
+template<class Eligible, class Hit>
+void BtcDescManager::visitMatches(const BTC& query, Eligible eligible, Hit hit) const {
+  (void)triangleCell(query.triangle_);
+  const double radius = query.triangle_.norm() * config_setting_.rough_dis_threshold_;
+  if (!(radius > 0) || !std::isfinite(radius)) return;
+  auto visit = [&](const BTC_LOC& key, const std::vector<BTC>& bucket) {
+    const Eigen::Vector3d center(key.x,key.y,key.z);
+    const auto gap = ((query.triangle_-center).cwiseAbs().array()-.5).max(0.);
+    if (gap.matrix().squaredNorm() > radius*radius) return;
+    for (const auto& historic : bucket) {
+      if (!eligible(historic.frame_number_)) continue;
+      if ((query.triangle_-historic.triangle_).norm()>=radius) continue;
+      const double similarity=(binary_similarity(query.binary_A_,historic.binary_A_)+
+                               binary_similarity(query.binary_B_,historic.binary_B_)+
+                               binary_similarity(query.binary_C_,historic.binary_C_))/3.;
+      if (similarity>config_setting_.similarity_threshold_) hit(historic,similarity);
+    }
+  };
+  // Very fine resolutions can span millions of empty cells. Visit occupied
+  // cells in the same lexicographic order as the dense-box traversal.
+  const double width=2.*radius+2.;
+  if (width*width*width>std::max<double>(64.,data_base_.size()) ||
+      query.triangle_.cwiseAbs().maxCoeff()+radius>=std::ldexp(1.,63)) {
+    std::vector<const decltype(data_base_)::value_type*> occupied;
+    for (const auto& row:data_base_) {
+      const Eigen::Vector3d center(row.first.x,row.first.y,row.first.z);
+      if ((query.triangle_-center).cwiseAbs().maxCoeff()<=radius+.5) occupied.push_back(&row);
+    }
+    std::sort(occupied.begin(),occupied.end(),[](const auto* a,const auto* b){
+      return std::tie(a->first.x,a->first.y,a->first.z)<std::tie(b->first.x,b->first.y,b->first.z);
+    });
+    for (const auto* row:occupied) visit(row->first,row->second);
+    return;
+  }
+  const BTC_LOC lo = triangleCell(query.triangle_.array() - radius);
+  const BTC_LOC hi = triangleCell(query.triangle_.array() + radius);
+  for (auto x=lo.x;x<=hi.x;++x)
+    for (auto y=lo.y;y<=hi.y;++y)
+      for (auto z=lo.z;z<=hi.z;++z) {
+        const auto bucket=data_base_.find(BTC_LOC(x,y,z));
+        if (bucket!=data_base_.end()) visit(bucket->first,bucket->second);
+      }
+}
+
+std::vector<double> BtcDescManager::placeVotes(const std::vector<BTC>& query, size_t places) const {
+  std::vector<double> votes(places), best(places);
+  std::vector<int> touched;
+  const auto eligible = [places](int id) { return id>=0 && size_t(id)<places; };
+  for (const auto& triangle : query) {
+    // Repetitive patterns can yield many nearly identical historical triangles.
+    // A query triangle votes at most once for a given place.
+    visitMatches(triangle, eligible, [&](const BTC& historical, double similarity) {
+      const int id = historical.frame_number_;
+      if (best[id]==0.) touched.push_back(id);
+      best[id] = std::max(best[id], similarity);
+    });
+    for (const int id : touched) {
+      votes[id] += best[id];
+      best[id] = 0.;
+    }
+    touched.clear();
+  }
+  return votes;
+}
+
 void BtcDescManager::candidate_selector(
     const std::vector<BTC> &current_STD_list,
     std::vector<BTCMatchList> &candidate_matcher_vec, BtcSearchTrace *trace, int only_target) {
@@ -1610,54 +1680,16 @@ void BtcDescManager::candidate_selector(
   for (const auto& query : current_STD_list) {
     if (query.frame_number_ != frame || frame < 0 || static_cast<size_t>(frame) >= matches.size())
       throw std::invalid_argument("BTC query descriptors require one generated source frame");
-    (void)triangleCell(query.triangle_);
-    const double radius = query.triangle_.norm() * config_setting_.rough_dis_threshold_;
-    if (!(radius > 0) || !std::isfinite(radius)) continue;
-    auto visit = [&](const BTC_LOC& key, const std::vector<BTC>& bucket) {
-      const Eigen::Vector3d center(key.x,key.y,key.z);
-      const auto gap = ((query.triangle_-center).cwiseAbs().array()-.5).max(0.);
-      if (gap.matrix().squaredNorm() > radius*radius) return;
-      for (const auto& historic : bucket) {
-        const int id = historic.frame_number_;
-        if (id<0 || static_cast<size_t>(id)>=matches.size() ||
-            (only_target>=0 && id!=only_target) || frame-id<=config_setting_.skip_near_num_)
-          continue;
-        if (min_time_separation_>0 &&
-            (frame<0 || static_cast<size_t>(frame)>=frame_times_.size() ||
-             static_cast<size_t>(id)>=frame_times_.size() ||
-             frame_times_[frame]-frame_times_[id]<min_time_separation_))
-          continue;
-        if ((query.triangle_-historic.triangle_).norm()>=radius) continue;
-        const double similarity=(binary_similarity(query.binary_A_,historic.binary_A_)+
-                                 binary_similarity(query.binary_B_,historic.binary_B_)+
-                                 binary_similarity(query.binary_C_,historic.binary_C_))/3.;
-        if (similarity>config_setting_.similarity_threshold_) matches[id].emplace_back(&query,&historic);
-      }
+    const auto eligible = [&](int id) {
+      if (id<0 || size_t(id)>=matches.size() || (only_target>=0 && id!=only_target) ||
+          frame-id<=config_setting_.skip_near_num_) return false;
+      return !(min_time_separation_>0 &&
+               (size_t(frame)>=frame_times_.size() || size_t(id)>=frame_times_.size() ||
+                frame_times_[frame]-frame_times_[id]<min_time_separation_));
     };
-    // Very fine resolutions can span millions of empty cells. Visit occupied
-    // cells in the same lexicographic order as the dense-box traversal.
-    const double width=2.*radius+2.;
-    if (width*width*width>std::max<double>(64.,data_base_.size()) ||
-        query.triangle_.cwiseAbs().maxCoeff()+radius>=std::ldexp(1.,63)) {
-      std::vector<const decltype(data_base_)::value_type*> occupied;
-      for (const auto& row:data_base_) {
-        const Eigen::Vector3d center(row.first.x,row.first.y,row.first.z);
-        if ((query.triangle_-center).cwiseAbs().maxCoeff()<=radius+.5) occupied.push_back(&row);
-      }
-      std::sort(occupied.begin(),occupied.end(),[](const auto* a,const auto* b){
-        return std::tie(a->first.x,a->first.y,a->first.z)<std::tie(b->first.x,b->first.y,b->first.z);
-      });
-      for (const auto* row:occupied) visit(row->first,row->second);
-      continue;
-    }
-    const BTC_LOC lo = triangleCell(query.triangle_.array() - radius);
-    const BTC_LOC hi = triangleCell(query.triangle_.array() + radius);
-    for (auto x=lo.x;x<=hi.x;++x)
-      for (auto y=lo.y;y<=hi.y;++y)
-        for (auto z=lo.z;z<=hi.z;++z) {
-          const auto bucket=data_base_.find(BTC_LOC(x,y,z));
-          if (bucket!=data_base_.end()) visit(bucket->first,bucket->second);
-        }
+    visitMatches(query, eligible, [&](const BTC& historic, double) {
+      matches[historic.frame_number_].emplace_back(&query,&historic);
+    });
   }
   std::vector<int> ranked;
   for (size_t id=0;id<matches.size();++id) {

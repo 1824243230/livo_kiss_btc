@@ -18,6 +18,7 @@ struct SearchWork {
   size_t points=0;
   uint64_t point_digest=0;
   std::vector<std::string> feature_work;
+  double btc_score=0.;
 };
 enum class ResidualCoverage { Search, Exhausted, Unresolved };
 inline ResidualCoverage residualCoverage(size_t remaining,size_t removed,size_t min_points,size_t min_inliers) {

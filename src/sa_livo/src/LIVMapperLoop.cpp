@@ -14,6 +14,8 @@ void LIVMapper::initializeLoopClosure()
     sa_vio->setValidMask(mask);
   }
   auto cfg=sa_loop::loadLoopConfig(node,evaluation_output_dir_,!direct_bag_path_.empty());
+  cfg.T_imu_lidar.linear()=extR;
+  cfg.T_imu_lidar.translation()=extT;
   collect_scan_ids_=cfg.enabled && cfg.multi_source_en;
   if(cfg.enabled && (slam_mode_!=LIVO || localization_ || lag_smooth_>0 || sa_ba_en_ ||
       use_baseline_vio_frontend_ || use_dual_event_))

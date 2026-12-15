@@ -24,6 +24,7 @@ void LIVMapper::readLocalizationParameters()
   LOC_PARAM(stationary_seconds); LOC_PARAM(stationary_frames); LOC_PARAM(stationary_translation); LOC_PARAM(stationary_rotation_deg);
   LOC_PARAM(motion_query);
   LOC_PARAM(multi_hypothesis_en); LOC_PARAM(map_index_path);
+  LOC_PARAM(btc_index_path); LOC_PARAM(btc_top_k);
   LOC_PARAM(motion_imu_gap); LOC_PARAM(motion_local_scale); LOC_PARAM(motion_parallax);
   LOC_PARAM(query_image_capacity); LOC_PARAM(query_image_seconds);
   LOC_PARAM(continue_after_motion); LOC_PARAM(gravity_search);
@@ -65,6 +66,7 @@ void LIVMapper::initializeLocalization()
   }
   const auto map_prepare_start=std::chrono::steady_clock::now();
   prior_map_=sa_localization::PriorMapManager::load(localization_config_);
+  localization_config_.retry_by_stamp=!direct_bag_path_.empty() && prior_map_->btcPlaceCount()>0;
   ROS_INFO("[ LOCALIZATION ] query-independent map preparation: %.3f s",
     std::chrono::duration<double>(std::chrono::steady_clock::now()-map_prepare_start).count());
   std::vector<V3D> points;
@@ -103,8 +105,8 @@ void LIVMapper::initializeLocalization()
   message.header.stamp=ros::Time::now();
   prior_map_pub_.publish(message);
   publishLocalizationStatus(true);
-  ROS_INFO("[ LOCALIZATION ] loaded %zu map points, %zu search tiles, version=%s",
-    points.size(),prior_map_->tiles().size(),prior_map_->metadata().version.c_str());
+  ROS_INFO("[ LOCALIZATION ] loaded %zu map points, %zu BTC places, %zu search tiles, version=%s",
+    points.size(),prior_map_->btcPlaceCount(),prior_map_->tiles().size(),prior_map_->metadata().version.c_str());
 }
 
 bool LIVMapper::requestRelocalization(std_srvs::Trigger::Request&,std_srvs::Trigger::Response& response)
@@ -586,15 +588,16 @@ bool LIVMapper::checkLocalizationQuality(bool visual, bool has_lidar_points)
   return localization_->valid() || localization_->state()==sa_localization::State::RECOVERING;
 }
 
-void LIVMapper::saveMapMetadata(const std::string& pcd_path) const
+void LIVMapper::saveMapMetadata(const std::string& pcd_path, const Eigen::Vector3d* map_gravity) const
 {
-  if(!_state.gravity.allFinite() || std::abs(_state.gravity.norm()-G_m_s2)>0.5) {
+  const auto& gravity=map_gravity ? *map_gravity : _state.gravity;
+  if(!gravity.allFinite() || std::abs(gravity.norm()-G_m_s2)>0.5) {
     ROS_WARN("Map saved without metadata: gravity was not initialized"); return;
   }
   sa_localization::MapMetadata metadata;
   // map is a name for the saved world coordinates; no numerical rotation is applied.
   metadata.frame_id=localization_config_.frame_id;
-  metadata.gravity=_state.gravity; metadata.calibration_id=localization_config_.calibration_id;
+  metadata.gravity=gravity; metadata.calibration_id=localization_config_.calibration_id;
   metadata.version=seq_name+"_"+std::to_string(ros::WallTime::now().toNSec());
   metadata.save(pcd_path+".yaml");
 }

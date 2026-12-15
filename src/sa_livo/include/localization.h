@@ -46,6 +46,7 @@ struct Config {
   double ambiguity_overlap = 0.05, ambiguity_rmse = 0.05;
   bool descriptor_cache = false, prewarm_descriptor_cache = false; // Offline search study.
   double match_timeout = 30.0, retry_delay = 5.0;
+  bool retry_by_stamp = false; // Direct replay can advance faster than wall time.
   int max_attempts = 3;
   bool motion_query = false;
   double motion_imu_gap=.05, motion_local_scale=1.5, motion_parallax=.10;
@@ -58,6 +59,8 @@ struct Config {
   bool async_verify_en=false, direction_check_en=false, cross_view_en=false;
   std::string evidence_path, evidence_sha256;
   std::string map_index_path; // Explicit binding. Empty keeps PCD + YAML loading.
+  std::string btc_index_path; // Optional, bound to the prior PCD.
+  int btc_top_k = 5;
   std::string query_record_dir;
   double stationary_seconds = 1.0, stationary_translation = 0.05, stationary_rotation_deg = 1.0;
   double gyro_max = 0.05, gyro_std_max = 0.01, acc_std_max = 0.15;
@@ -95,6 +98,7 @@ struct VisualLandmark {
 };
 
 struct MapEvidence;
+class BtcPlaceIndex;
 class PriorMapManager {
 public:
   PriorMapManager(const Config& config, const MapMetadata& metadata, const Cloud& cloud);
@@ -102,6 +106,7 @@ public:
   const MapEvidence* evidence() const {return evidence_.get();}
   const Cloud& cloud() const { return *cloud_; }
   const MapMetadata& metadata() const { return metadata_; }
+  size_t btcPlaceCount() const;
   const std::vector<Cloud::ConstPtr>& tiles() const { return tiles_; }
   const RootPreparationTiming& rootPreparation() const;
   void writeIndex(const std::string& path,const std::vector<VisualLandmark>& landmarks={}) const;
@@ -117,6 +122,7 @@ private:
   Cloud::ConstPtr cloud_;
   std::vector<Cloud::ConstPtr> tiles_;
   std::shared_ptr<const detail::MapFeatureIndex> feature_index_;
+  std::shared_ptr<const BtcPlaceIndex> btc_index_;
   std::array<unsigned char,32> index_binding_{};
   std::vector<VisualLandmark> landmarks_;
   std::shared_ptr<const MapEvidence> evidence_;
@@ -405,6 +411,7 @@ private:
   friend struct EvidenceFixture;
   void invalidate(const std::string& reason="interrupted query");
   void failed(const std::string& reason);
+  double retryClock() const;
   void clearQuery();
   State collectingState() const { return config_.motion_query ? State::COLLECTING : State::WAIT_STATIONARY; }
   bool stationary(const Packet& packet, Eigen::Isometry3d& T_anchor_current);
@@ -493,7 +500,8 @@ private:
   uint64_t generation_ = 0, launched_generation_ = 0;
   std::shared_ptr<std::atomic<bool>> cancel_;
   std::future<MatchResult> future_;
-  std::chrono::steady_clock::time_point launched_at_, retry_after_;
+  std::chrono::steady_clock::time_point launched_at_;
+  double retry_after_ = -1.;
   MatchResult candidate_;
   Eigen::Isometry3d previous_anchor_=Eigen::Isometry3d::Identity();
   Recovery recovery_;

@@ -1,5 +1,8 @@
 <launch>
   <arg name="map_path" />
+  <arg name="btc_index_path" default="" doc="Override the YAML value. auto loads MAP.pcd.btc if present. An explicit path requires a matching index." />
+  <arg name="btc_top_k" default="" />
+  <arg name="save_relocalization_queries" default="" />
   <arg name="metadata_path" default="$(arg map_path).yaml" />
   <arg name="calibration_id" default="default" />
   <arg name="sensor_params_file" default="$(find sa_livo)/config/avia.yaml" />
@@ -14,12 +17,15 @@
   <arg name="output_dir" default="$(find sa_livo)/Log/result/localization/$(anon run)" />
   <param name="use_sim_time" value="$(arg use_sim_time)" />
   <node pkg="sa_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true">
+    <!-- Let the sensor callbacks run when the matching and tracking teams share cores. -->
+    <env name="OMP_WAIT_POLICY" value="PASSIVE" />
     <!-- A previous launch can leave optional sensor settings on the master. -->
     <rosparam>
       saif: {observability_en: false, observability_tau: 1.0}
       sa_vio: {local_quality_en: false}
       evaluation: {record_observations: false}
-      localization: {gravity_search: false, continue_after_motion: false, map_index_path: "",
+      localization: {btc_index_path: auto, btc_top_k: 5, motion_query: false,
+                     gravity_search: false, continue_after_motion: false, map_index_path: "",
                      multi_hypothesis_en: false, full_scan_quality_en: false, full_scan_max_age: 0.25,
                      async_verify_en: false, direction_check_en: false, cross_view_en: false,
                      evidence_path: "", evidence_sha256: "",
@@ -37,6 +43,9 @@
     <param name="loop_closure/enabled" value="false" />
     <param name="evaluation/output_dir" value="$(arg output_dir)" type="str" />
     <param name="localization/map_path" value="$(arg map_path)" type="str" />
+    <param if="$(eval arg('btc_index_path') != '')" name="localization/btc_index_path" value="$(arg btc_index_path)" type="str" />
+    <param if="$(eval arg('btc_top_k') != '')" name="localization/btc_top_k" value="$(arg btc_top_k)" type="int" />
+    <param if="$(eval arg('save_relocalization_queries') != '')" name="evaluation/save_relocalization_queries" value="$(arg save_relocalization_queries)" type="bool" />
     <param name="localization/metadata_path" value="$(arg metadata_path)" type="str" />
     <param name="localization/calibration_id" value="$(arg calibration_id)" type="str" />
     <param name="common/direct_bag_path" value="$(arg direct_bag_path)" type="str" />

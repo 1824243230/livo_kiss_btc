@@ -4,6 +4,7 @@ localization:
   map_path: ""                 # supplied by localization.launch
   metadata_path: ""            # supplied by localization.launch
   frame_id: map
+  btc_top_k: 5                 # number of distinct historical places to register
   calibration_id: default      # must match the PCD sidecar and the active calibration
   map_sigma: 0.05
   kiss_resolution: 0.3

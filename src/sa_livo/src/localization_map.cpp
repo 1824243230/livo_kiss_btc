@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "map_evidence.h"
+#include "btc_place_index.h"
 #include "localization.h"
 #include "sparse_voxel_filter.h"
 #include "registration_features.h"
@@ -12,6 +13,7 @@
 #include <pcl/io/pcd_io.h>
 #include <yaml-cpp/yaml.h>
 #include <chrono>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <cstring>
@@ -60,6 +62,9 @@ void localTargets(const Cloud& raw,const Config& cfg,std::vector<detail::LocalTa
 }
 }
 void Config::validate() const {
+  if(btc_top_k<1) throw std::invalid_argument("btc_top_k must be positive");
+  if(!btc_index_path.empty() && btc_index_path!="auto" && (gravity_search || !map_index_path.empty()))
+    throw std::invalid_argument("explicit BTC index conflicts with gravity_search or map_index_path");
   if(((async_verify_en || direction_check_en) && !multi_hypothesis_en) || (cross_view_en && !direction_check_en))
     throw std::invalid_argument("incompatible localization mode");
   if(!std::isfinite(full_scan_max_age) || full_scan_max_age<=0.)
@@ -133,6 +138,18 @@ PriorMapManager::PriorMapManager(const Config& config, const MapMetadata& metada
   index_binding_=detail::index_io::binding(config,metadata,input);
   cloud_.reset(new Cloud(filteredCloud(input, config.fine_resolution)));
   if (cloud_->size() < size_t(config.min_query_points)) throw std::invalid_argument("prior map is empty or too small");
+  std::string btc_path=config.btc_index_path;
+  if(btc_path=="auto") {
+    btc_path=config.map_path+".btc";
+    if(config.map_path.empty() || !config.map_index_path.empty() || config.gravity_search ||
+       !std::filesystem::exists(btc_path)) btc_path.clear();
+  }
+  if(!btc_path.empty()) {
+    btc_index_=BtcPlaceIndex::load(btc_path,config.map_path);
+    // KISS features are computed only for the submaps selected by BTC.
+    feature_index_=std::make_shared<detail::MapFeatureIndex>();
+    return;
+  }
   pcl::PointXYZ low, high;
   pcl::getMinMax3D(*cloud_, low, high);
   const Eigen::Vector3d min = low.getVector3fMap().cast<double>();
@@ -228,6 +245,9 @@ void PriorMapManager::prepareFeatureIndex(const Config& config,const Cloud* whol
       }
     }
   feature_index_=std::move(index);
+}
+size_t PriorMapManager::btcPlaceCount() const {
+  return btc_index_ ? btc_index_->size() : 0;
 }
 void PriorMapManager::writeIndex(const std::string& path,const std::vector<VisualLandmark>& landmarks) const {
   detail::index_io::write(path,index_binding_,*feature_index_,tiles_,tile_centers_,landmarks);

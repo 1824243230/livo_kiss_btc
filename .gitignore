@@ -74,3 +74,5 @@ Thumbs.db
 # NCD helper scripts are tracked separately from the dataset
 /dataset/*
 !/dataset/ncd/
+/data/*
+!/data/ncd/

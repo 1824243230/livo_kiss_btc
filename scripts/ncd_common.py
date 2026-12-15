@@ -279,6 +279,9 @@ def map_identity(path, calibration, expected=None):
             or abs(np.linalg.norm(g)-9.81)>.5 or not len(read_cloud(path))):
         raise ValueError('invalid map metadata, calibration or cloud')
     identity=dict(pcd=sha(path),metadata=sha(side),version=meta['version'],calibration_id=calibration)
+    btc=Path(str(path)+'.btc')
+    if btc.exists():
+        identity['btc']=sha(btc)
     if expected is not None and identity!=expected:
         raise ValueError('frozen map identity mismatch')
     return identity

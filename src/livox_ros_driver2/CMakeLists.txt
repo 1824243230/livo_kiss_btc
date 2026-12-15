@@ -89,9 +89,13 @@
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
   set(CMAKE_CXX_EXTENSIONS OFF)
 
-  ## make sure the livox_lidar_sdk_static library is installed
-  find_library(LIVOX_LIDAR_SDK_LIBRARY NAMES livox_lidar_sdk_static REQUIRED)
-  find_path(LIVOX_SDK_INCLUDE_DIR livox_lidar_api.h REQUIRED)
+  # Recorded bags and other sensors only need the message definitions above.
+  find_library(LIVOX_LIDAR_SDK_LIBRARY NAMES livox_lidar_sdk_static)
+  find_path(LIVOX_SDK_INCLUDE_DIR livox_lidar_api.h)
+  if(NOT LIVOX_LIDAR_SDK_LIBRARY OR NOT LIVOX_SDK_INCLUDE_DIR)
+    message(STATUS "Livox SDK2 unavailable, building livox_ros_driver2 messages only")
+    return()
+  endif()
 
   ## PCL library
   link_directories(${PCL_LIBRARY_DIRS})
