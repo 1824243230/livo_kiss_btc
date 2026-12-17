@@ -25,6 +25,7 @@ time_offset:
   exposure_time_init: 0.0
 
 preprocess:
+  closest_to_center_en: false
   point_filter_num: 1
   filter_size_surf: 0.2          # paper: 0.2 m downsample leaf for HILTI'22
   lidar_type: 5                  # XT32 (Hesai PandarXT-32)
@@ -52,6 +53,9 @@ imu:
   b_gyr_cov: 0.0001
 
 lio:
+  ordered_neighbors_en: false
+  neighbor_radius_ratio: 0.25
+  selective_reassoc_en: false
   max_iterations: 5
   dept_err: 0.02
   beam_err: 0.05

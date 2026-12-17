@@ -213,6 +213,167 @@ void ForcedLioDegeneracyGuard() {
     run(true,&visual,1.,cfg.degenerate_velocity_warn_+1.,true);
   }
 }
+void configureOrderedSearch(VoxelMapManager& m) {
+  auto& cfg=m.config_setting_;
+  cfg.adaptive_support_en_=cfg.adaptive_voxel_en_=false;
+  cfg.baseline_lio_association_en_=cfg.ordered_neighbors_en_=true;
+  cfg.max_voxel_size_=.5;
+  cfg.neighbor_radius_ratio_=.25;
+  cfg.layer_init_num_[0]=8; // Fit all nine points of each patch together.
+  cfg.sigma_num_=3.;
+  cfg.dept_err_=.02;
+}
+void appendPatch(std::vector<V3D>& map,double x,double y,double z) {
+  for(int i=0;i<3;++i) for(int j=0;j<3;++j)
+    map.emplace_back(x+i*.1875,y+j*.1875,z);
+}
+pointWithVar queryPoint(double x,double y,double z) {
+  pointWithVar p;
+  p.point_w=p.point_b=V3D(x,y,z);
+  p.var=p.body_var=p.var_nostate=M3D::Identity()*.0001;
+  return p;
+}
+void OrderedNeighborBoundaries() {
+  auto mapper=makeTestMapper();
+  auto& m=*mapper->voxelmap_manager;
+  configureOrderedSearch(m);
+  for(double x:{-.5,.5}) {
+    std::vector<V3D> map;
+    appendPatch(map,x,0.,1.25);
+    m.loadPriorMap(map,.001);
+    // Points exactly on a negative face belong to the cell on its right.
+    REQUIRE(m.voxel_map_.size()==1);
+    REQUIRE(m.voxel_map_.count(VOXEL_LOCATION(x<0?-1:1,0,2))==1);
+    std::vector<pointWithVar> points{
+        queryPoint(x,.1875,1.25),
+        queryPoint(x-.01,.1875,1.25),
+        queryPoint(x+.51,.1875,1.25),
+        queryPoint(x-.15,.1875,1.25),  // Outside the 0.125 m search radius.
+        queryPoint(x-.01,.1875,1.35),  // Fails the normal-distance gate.
+        queryPoint(x+.61,.46,1.25)};   // Outside the plane's tangent support.
+    m.BuildResidualListOMP(points,m.ptpl_list_);
+    REQUIRE(m.ptpl_list_.size()==3 && m.plane_cache_.size()==points.size());
+    for(size_t i=0;i<points.size();++i) REQUIRE(m.plane_cache_[i].valid==(i<3));
+  }
+}
+void OrderedNeighborLikelihood() {
+  auto mapper=makeTestMapper();
+  auto& m=*mapper->voxelmap_manager;
+  configureOrderedSearch(m);
+  std::vector<V3D> map;
+  appendPatch(map,.5,.5,1.25);
+  m.loadPriorMap(map,.001);
+  // Both faces are close enough, but only the first point reaches the diagonal cell.
+  std::vector<pointWithVar> points{queryPoint(.46,.46,1.25),queryPoint(.4,.4,1.25)};
+  m.BuildResidualListOMP(points,m.ptpl_list_);
+  REQUIRE(m.ptpl_list_.size()==1 && m.plane_cache_[0].valid && !m.plane_cache_[1].valid);
+
+  map.clear();
+  appendPatch(map,.5,0.,1.265625);
+  appendPatch(map,0.,.5,1.25);
+  m.loadPriorMap(map,.001);
+  points={queryPoint(.49,.46,1.25)};
+  m.BuildResidualListOMP(points,m.ptpl_list_);
+  // The nearer x cell passes the gate, but the y cell has the better residual.
+  REQUIRE(m.ptpl_list_.size()==1 && m.plane_cache_[0].valid);
+  REQUIRE(m.plane_cache_[0].center.y()>.5);
+  REQUIRE(std::abs(m.ptpl_list_[0].dis_to_plane_)<1e-8);
+}
+void BootstrapPreservesAssociation() {
+  auto mapper=makeTestMapper();
+  auto& m=*mapper->voxelmap_manager;
+  configureOrderedSearch(m);
+  m.config_setting_.selective_reassoc_en_=true;
+  m.config_setting_.max_iterations_=4;
+  auto prior=mapper->state_propagat;
+  prior.cov.topLeftCorner<6,6>()*=.001;
+  REQUIRE(!m.refinementReady(prior));
+  std::vector<V3D> map;
+  appendPatch(map,.5,0.,1.25);
+  m.loadPriorMap(map,.001);
+  m.fixed_map_=false;
+  REQUIRE(m.refinementReady(prior));
+  REQUIRE(!m.refinementReady(mapper->state_propagat));
+  PointType p{};
+  p.x=.49f; p.y=.1875f; p.z=1.25f;
+  m.feats_down_body_->push_back(p);
+  m.feats_down_size_=1;
+  // A provisional map may contain a nearby plane but has no committed
+  // geometry yet. Neither expansion nor a second search may use it.
+  auto visual=testVisualInformation();
+  visual.Lambda*=1e6;
+  visual.b(3)=.05*visual.Lambda(3,3);
+  m.JointStateEstimation(prior,&visual,1.,false,true);
+  REQUIRE(!m.plane_cache_[0].valid && m.reassociated_points_==0);
+  m.JointStateEstimation(prior,&visual,1.,false);
+  REQUIRE(m.plane_cache_[0].valid && m.reassociated_points_==0);
+  m.JointStateEstimation(prior,&visual,.01,true);
+  REQUIRE(m.plane_cache_[0].valid && m.reassociated_points_==0);
+  m.JointStateEstimation(prior,&visual,.13,true);
+  REQUIRE(m.plane_cache_[0].valid && m.reassociated_points_==0);
+  m.JointStateEstimation(prior,&visual,1.);
+  REQUIRE(m.plane_cache_[0].valid && m.reassociated_points_==1);
+}
+void SelectiveReassociation() {
+  auto mapper=makeTestMapper();
+  auto& m=*mapper->voxelmap_manager;
+  configureOrderedSearch(m);
+  std::vector<V3D> map;
+  appendPatch(map,.5,0.,1.25);
+  m.loadPriorMap(map,.001);
+  // A 5 cm correction brings a miss into range, moves a match across the
+  // cell boundary and leaves the last correspondence in its original cell.
+  for(float x:{.35f,.48f,.67f}) {
+    PointType p{};
+    p.x=x; p.y=.1875f; p.z=1.25f;
+    m.feats_down_body_->push_back(p);
+  }
+  m.feats_down_size_=3;
+  auto run=[&](bool selective,int iterations,double shift,int refreshed,bool recovered) {
+    m.config_setting_.selective_reassoc_en_=selective;
+    m.config_setting_.max_iterations_=iterations;
+    auto visual=testVisualInformation();
+    visual.b(3)=200.*shift; // Both the prior and visual x information are 100.
+    m.JointStateEstimation(mapper->state_propagat,&visual,1.);
+    REQUIRE(m.lastUpdateSucceeded() && std::abs(m.state_.pos_end.x()-shift)<1e-6);
+    REQUIRE(m.reassociated_points_==refreshed);
+    REQUIRE(m.effct_feat_num_==(recovered?3:2));
+    REQUIRE(m.ptpl_list_.size()==size_t(m.effct_feat_num_));
+    REQUIRE(std::abs(m.ptpl_list_.back().point_b_.x()-.67)<1e-6);
+    REQUIRE(m.plane_cache_[0].valid==recovered);
+    REQUIRE(m.plane_cache_[1].valid && m.plane_cache_[2].valid);
+    for(const auto& plane:m.plane_cache_) if(plane.valid) REQUIRE(plane.sigma2>0.);
+  };
+  for(bool directional:{false,true}) {
+    m.config_setting_.observability_en_=directional;
+    run(false,5,.05,0,false);
+    run(true,1,.05,0,false);
+    run(true,5,.05,2,true);
+    run(true,5,.002,0,false);
+  }
+
+  // A normal displacement within one root cell invalidates the old plane.
+  // The adjacent patch becomes the only consistent association.
+  appendPatch(map,0.,0.,1.09375);
+  m.loadPriorMap(map,.001);
+  PointType p{};
+  p.x=.48f; p.y=.1875f; p.z=1.09375f;
+  m.feats_down_body_->clear();
+  m.feats_down_body_->push_back(p);
+  m.feats_down_size_=1;
+  mapper->state_propagat.cov.topLeftCorner<6,6>()*=.01;
+  auto visual=testVisualInformation();
+  visual.Lambda*=1e6;
+  visual.b(5)=visual.Lambda(5,5)*.15625;
+  for(bool selective:{false,true}) {
+    m.config_setting_.selective_reassoc_en_=selective;
+    m.JointStateEstimation(mapper->state_propagat,&visual,1.);
+    REQUIRE(m.lastUpdateSucceeded() && m.plane_cache_[0].valid);
+    REQUIRE(m.reassociated_points_==(selective?1:0));
+    REQUIRE(m.effct_feat_num_==(selective?1:0));
+    REQUIRE((m.plane_cache_[0].center.x()>.5)==selective);
+  }
+}
 void fusionFailure() {
   auto mapper=makeTestMapper();
   mapper->state_propagat.cov.setZero();
@@ -285,6 +446,10 @@ int main(int argc,char** argv) {
   return test_support::run(argc,argv,{
     {"LocalVisualEvidence",LocalVisualEvidence},
     {"ForcedLioDegeneracyGuard",ForcedLioDegeneracyGuard},
+    {"OrderedNeighborBoundaries",OrderedNeighborBoundaries},
+    {"OrderedNeighborLikelihood",OrderedNeighborLikelihood},
+    {"BootstrapPreservesAssociation",BootstrapPreservesAssociation},
+    {"SelectiveReassociation",SelectiveReassociation},
     {"DirectionalSupport",DirectionalSupport},
     {"LongLeverArmSupport",LongLeverArmSupport},
     {"NormalizedSupportInvariant",NormalizedSupportInvariant},

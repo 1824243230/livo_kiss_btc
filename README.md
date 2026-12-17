@@ -93,6 +93,49 @@ run_exp18 visual frontend_profile_file:="$PWD/src/sa_livo/config/hilti_exp18_vis
 
 纯 LIO 下，视觉权重为零不会被计作视觉失效。LIVO 起步时仍融合有效的视觉信息，首次成功使用达到质量阈值的视觉观测后，低视觉质量才参与退化保护。完全缺少观测时，启用姿态保持的系统会保留当前时刻的 IMU 姿态预测，避免转弯时反复恢复旧朝向。
 
+### Super-LIO 前端选项
+
+在上面的 `run_exp18` 函数定义后执行以下命令。两组均启用退化增强，保持原始传感器频率。默认启动和单独传入 `enhanced:=true` 时保留原算法。已有地图定位沿用原有 BTC、KISS-Matcher 和 small_gicp 流程。
+
+```bash
+run_exp18 super_livo super_lio:=true
+run_exp18 super_lio super_lio:=true lio_only:=true
+```
+
+本项目参考 [Super-LIO 的 OctVoxMap 和观测更新](https://github.com/Liansheng-Wang/Super-LIO/tree/c13c5de2b7c714f1a7242fb9867d41a9ead53c74/src/super_lio)，将邻域搜索适配到已有的八叉树平面地图。切片仍按原时刻参与估计，点与平面的协方差、SAIF 可观测性和正式入图检查均保留。
+
+| 参数 | [LIVO](src/sa_livo/config/hilti_exp18_super_livo.yaml) | [纯 LIO](src/sa_livo/config/hilti_exp18_super_lio.yaml) | 作用 |
+|---|---|---|---|
+| `lio/ordered_neighbors_en` | 开 | 开 | 本格缺失或匹配失败时，按到体素的最小距离检查最多 7 个相邻格。通过范围和协方差检验后，每点只保留似然最大的一个平面。 |
+| `lio/neighbor_radius_ratio` | 0.25 | 0.25 | 邻格最小距离上限相对于根体素边长的比例，取值在 (0, 0.5]。0.5 m 根体素对应 0.125 m 上限。 |
+| `preprocess/closest_to_center_en` | 关 | 开 | 将扫描体素质心替换为距中心最近的真实回波，保留原始点字段。 |
+| `lio/selective_reassoc_en` | 关 | 开 | 第一次位姿修正后只重查跨格、残差超限或发生明显移动的未匹配点，每个切片最多重查一次。 |
+
+临时地图阶段沿用原有采样与关联方式。正式地图建立后，按 2 m 参考距离估算位姿不确定性，低于测距噪声才允许启用新策略。视觉参与时，选择性重搜还要求已建立跟踪、视觉权重至少为 0.5 且未触发退化保护。纯 LIO 不使用视觉评分。邻域搜索和选择性重搜适用于固定尺寸八叉树关联，即 `saif/baseline_lio_association_en=true`，且关闭 `lio/adaptive_support_en` 和 `lio/adaptive_voxel_en`。选择性重搜与 `lio/reassoc_each_iter_en` 互斥。
+
+以下六组对照均使用退化增强全开的 Hilti exp18 配置，按上文的 766 个共同真值时刻评估，关闭回环。粗体标出 `super_lio:=true` 选用的配置。LIVO 优先缩短建图停顿并降低位置误差，姿态 RMSE 增加了约 0.036°。纯 LIO 下三项组合的位置误差最低。结果只覆盖本次走廊序列。
+
+| 新增功能 | LIVO 位置 / 姿态 RMSE | LIVO 入图数 | 纯 LIO 位置 / 姿态 RMSE | 纯 LIO 入图数 |
+|---|---:|---:|---:|---:|
+| 全关 | 7.46 cm / 1.386° | 3,390 | 9.00 cm / 1.755° | 2,672 |
+| 真实点采样 | 9.91 cm / 1.811° | 3,369 | 8.24 cm / 1.639° | 2,763 |
+| 邻域搜索 | **7.15 cm / 1.422°** | **3,554** | 8.49 cm / 1.760° | 2,884 |
+| 选择性重搜 | 8.12 cm / 1.396° | 3,431 | 9.35 cm / 1.951° | 2,767 |
+| 邻域搜索和选择性重搜 | 7.79 cm / 1.493° | 3,530 | 11.24 cm / 1.543° | 2,724 |
+| 三项全开 | 12.82 cm / 1.894° | 3,460 | **7.99 cm / 1.724°** | **2,847** |
+
+串行复跑时，推荐配置将 LIVO 最长连续未入图时间从 4.475 秒缩短至 1.950 秒，纯 LIO 从 1.700 秒缩短至 1.150 秒。单次离线回放的前端 P99 耗时有所增加，LIVO 从 14.12 ms 增至 14.65 ms，纯 LIO 从 15.22 ms 增至 19.27 ms。这些计时不包含完整的传输和调度延迟。序列末尾约 22.7 秒缺少真值，仅检查轨迹连续性和入图状态。
+
+可用[回放脚本](scripts/run_hilti_frontend.sh)复现实验。每次运行分别保存参数、日志和轨迹。[评分脚本](scripts/evaluate_hilti_frontend.py)校验相机时间戳、雷达及 IMU 切片摘要、轨迹覆盖和入图条件。输出中的 `REVIEW` 提醒检查这次步行数据中超过 10 m/s 的峰速或超过 5 秒的入图停顿。LIVO 单开真实点采样时最长停顿为 5.025 秒，触发该提示。
+
+```bash
+bash scripts/run_hilti_frontend.sh livo control recommended
+bash scripts/run_hilti_frontend.sh lio control recommended
+# 依次比较原算法、真实点、邻域搜索、选择性重搜、搜索与重搜、三项同时启用
+bash scripts/run_hilti_frontend.sh livo
+bash scripts/run_hilti_frontend.sh lio
+```
+
 ## Hawkins Long Corridor
 
 - [启动文件](src/sa_livo/launch/hawkins_corridor.launch)和[数据准备与回放说明](validation/hawkins_v2/README.md)

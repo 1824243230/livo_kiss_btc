@@ -671,7 +671,7 @@ void LIVMapper::estimateJoint(const InfoForm6* visual,double q)
     m.adaptive_map_.swap(provisional_map_->adaptive_map_);
   };
   swap_index();
-  try { m.JointStateEstimation(state_propagat,visual,q,monitor_visual); }
+  try { m.JointStateEstimation(state_propagat,visual,q,monitor_visual,true); }
   catch(...) { swap_index(); throw; }
   swap_index();
 }
@@ -822,6 +822,8 @@ void LIVMapper::handleVIO()
 
   // ---- 1. downsample + world transform (LiDAR scan aligned at the camera
   //         capture time, undistorted by IMU backward propagation) -----------
+  downSizeFilterSurf.setClosestToCenter(voxelmap_manager->config_setting_.closest_to_center_en_ &&
+                                         voxelmap_manager->refinementReady(state_propagat));
   downSizeFilterSurf.setInputCloud(feats_undistort);
   downSizeFilterSurf.filter(*feats_down_body);
   feats_down_size = feats_down_body->points.size();
@@ -1382,6 +1384,8 @@ void LIVMapper::handleLIO()
 
   double t0 = omp_get_wtime();
 
+  downSizeFilterSurf.setClosestToCenter(voxelmap_manager->config_setting_.closest_to_center_en_ &&
+                                         voxelmap_manager->refinementReady(state_propagat));
   downSizeFilterSurf.setInputCloud(feats_undistort);
   downSizeFilterSurf.filter(*feats_down_body);
   

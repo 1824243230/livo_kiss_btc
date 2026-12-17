@@ -8,6 +8,7 @@
   <arg name="loop_profile_file" default="" />
   <arg name="lio_profile_file" default="" />
   <arg name="frontend_profile_file" default="" />
+  <arg name="refinement_profile_file" default="" />
   <arg name="record_observations" default="" />
   <arg name="img_rate_hz" default="" />
   <arg name="save_pcd" default="" />
@@ -30,6 +31,7 @@
     <rosparam if="$(eval arg('loop_profile_file') != '')" command="load" file="$(arg loop_profile_file)" />
     <rosparam if="$(eval arg('lio_profile_file') != '')" command="load" file="$(arg lio_profile_file)" />
     <rosparam if="$(eval arg('frontend_profile_file') != '')" command="load" file="$(arg frontend_profile_file)" />
+    <rosparam if="$(eval arg('refinement_profile_file') != '')" command="load" file="$(arg refinement_profile_file)" />
     <param if="$(eval arg('record_observations') != '')" name="evaluation/record_observations" value="$(arg record_observations)" type="bool" />
     <param name="common/img_en" value="1" />
     <param if="$(eval arg('img_rate_hz') != '')" name="common/img_rate_hz" value="$(arg img_rate_hz)" type="double" />

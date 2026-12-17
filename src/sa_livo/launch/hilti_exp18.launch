@@ -5,8 +5,10 @@
   <!-- Zero disables rate filtering. Use the recorded timestamps in both modes. -->
   <arg name="mapping_img_rate_hz" default="0" doc="Use every cam0 image at its recorded timestamp." />
   <arg name="enhanced" default="false" doc="Enable the experimental exp18 degeneracy profile for mapping." />
-  <arg name="frontend_profile_file" default="$(eval find('sa_livo') + '/config/hilti_exp18_degeneracy.yaml' if arg('enhanced') else '')" />
+  <arg name="super_lio" default="false" doc="Use the exp18 Super-LIO refinements on top of degeneracy protection." />
+  <arg name="frontend_profile_file" default="$(eval find('sa_livo') + '/config/hilti_exp18_degeneracy.yaml' if arg('enhanced') or arg('super_lio') else '')" />
   <arg name="lio_only" default="$(eval arg('frontend_profile_file') == '')" doc="Set true explicitly to combine the exp18 LIO parameters with a frontend profile." />
+  <arg name="refinement_profile_file" default="$(eval find('sa_livo') + '/config/hilti_exp18_super_' + ('lio' if arg('lio_only') else 'livo') + '.yaml' if arg('super_lio') else '')" />
   <arg name="record_observations" default="false" />
   <arg name="motion_query" default="true" />
   <arg name="localization_params" default="$(find sa_livo)/config/hilti_exp18_localization.yaml" />
@@ -23,6 +25,7 @@
     <arg name="loop_profile_file" value="$(find sa_livo)/config/hilti_exp18_loop.yaml" />
     <arg name="lio_profile_file" value="$(eval find('sa_livo') + '/config/hilti_exp18_lio.yaml' if arg('lio_only') else '')" />
     <arg name="frontend_profile_file" value="$(arg frontend_profile_file)" />
+    <arg name="refinement_profile_file" value="$(arg refinement_profile_file)" />
     <arg name="record_observations" value="$(arg record_observations)" />
     <arg name="img_rate_hz" value="$(arg mapping_img_rate_hz)" />
     <arg name="output_dir" value="$(arg output_dir)" />

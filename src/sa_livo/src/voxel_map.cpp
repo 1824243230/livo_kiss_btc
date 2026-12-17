@@ -18,11 +18,57 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 #include "ros_params.h"
 #include "saif.h"
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <string>
 #include <unordered_set>
 using namespace Eigen;
 namespace {
+// Use the same grid for inserting and querying planes. Preserve the historical
+// rounding for existing maps when the ordered search is disabled.
+VOXEL_LOCATION voxelKey(const V3D& point, double size, bool ordered)
+{
+  const auto index = [=](double x) -> int64_t {
+    if (ordered) return static_cast<int64_t>(std::floor(x / size));
+    const float scaled = static_cast<float>(x / size);
+    return static_cast<int64_t>(scaled < 0 ? scaled - 1.f : scaled);
+  };
+  return {index(point.x()), index(point.y()), index(point.z())};
+}
+
+// Adapt Super-LIO's mirrored octant search to existing planar octrees. Up to
+// half a voxel away, only the three near faces, three edges and one corner
+// need to be visited. A point-KNN distance is not a bound on plane likelihood.
+template<class Visit>
+void visitNearbyCells(const V3D& point, const VOXEL_LOCATION& key, double size,
+                      double radius_ratio, Visit visit)
+{
+  const V3D offset = point - size * V3D(key.x + .5, key.y + .5, key.z + .5);
+  const V3D gap2 = (.5 * size - offset.array().abs()).square().matrix();
+  const double radius2 = std::pow(size * radius_ratio, 2);
+  struct Candidate { double distance2; int mask; };
+  std::array<Candidate, 7> cells;
+  int count = 0;
+  for (int mask = 1; mask < 8; ++mask) {
+    const double d2 = ((mask & 1) ? gap2.x() : 0.) + ((mask & 2) ? gap2.y() : 0.)
+                    + ((mask & 4) ? gap2.z() : 0.);
+    if (d2 > radius2) continue;
+    int j = count++;
+    while (j > 0 && cells[j-1].distance2 > d2) {
+      cells[j] = cells[j-1];
+      --j;
+    }
+    cells[j] = {d2, mask};
+  }
+  for (int i = 0; i < count; ++i) {
+    const int mask = cells[i].mask;
+    const auto step = [&](int axis) {
+      return (mask & (1 << axis)) ? (offset[axis] < 0 ? -1 : 1) : 0;
+    };
+    visit(VOXEL_LOCATION(key.x + step(0), key.y + step(1), key.z + step(2)));
+  }
+}
+
 bool finiteUpdateState(const StatesGroup& state)
 {
   return state.rot_end.allFinite() && state.pos_end.allFinite() && state.vel_end.allFinite() &&
@@ -132,6 +178,19 @@ void loadVoxelConfig(ros::NodeHandle &node, VoxelMapConfig &voxel_config)
   readRosParam<double>(node, "lio/epsilon_min_adaptive", voxel_config.epsilon_min_adaptive_, 0.0);
   readRosParam<bool>(node, "lio/baseline_octree_map_en", voxel_config.baseline_octree_map_en_, false);
   readRosParam<bool>(node, "lio/reassoc_each_iter_en", voxel_config.reassoc_each_iter_en_, false);
+  readRosParam<bool>(node, "lio/ordered_neighbors_en", voxel_config.ordered_neighbors_en_, false);
+  readRosParam<bool>(node, "preprocess/closest_to_center_en", voxel_config.closest_to_center_en_, false);
+  readRosParam<double>(node, "lio/neighbor_radius_ratio", voxel_config.neighbor_radius_ratio_, .25);
+  readRosParam<bool>(node, "lio/selective_reassoc_en", voxel_config.selective_reassoc_en_, false);
+  if (voxel_config.ordered_neighbors_en_ || voxel_config.selective_reassoc_en_) {
+    if (voxel_config.adaptive_support_en_ || voxel_config.adaptive_voxel_en_ ||
+        !voxel_config.baseline_lio_association_en_)
+      throw std::invalid_argument("Ordered search and selective reassociation require fixed-size octree association (saif/baseline_lio_association_en)");
+    if (!(voxel_config.neighbor_radius_ratio_ > 0. && voxel_config.neighbor_radius_ratio_ <= .5))
+      throw std::invalid_argument("lio/neighbor_radius_ratio must be in (0, 0.5]");
+    if (voxel_config.selective_reassoc_en_ && voxel_config.reassoc_each_iter_en_)
+      throw std::invalid_argument("Choose either selective or every-iteration reassociation");
+  }
   readRosParam<bool>(node, "saif/force_lio_only_en", voxel_config.force_lio_only_en_, false);
   readRosParam<double>(node, "lio/sigma2_state_cov_scale", voxel_config.sigma2_state_cov_scale_, 0.0);
   readRosParam<double>(node, "lio/plane_var_scale", voxel_config.plane_var_scale_, 1.0);
@@ -586,7 +645,7 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
 
     // double t1 = omp_get_wtime();
 
-    BuildResidualListOMP(pv_list_, ptpl_list_);
+    BuildResidualListOMP(pv_list_, ptpl_list_, nullptr, refinementReady(state_propagat));
 
     // build_residual_time += omp_get_wtime() - t1;
 
@@ -712,8 +771,20 @@ void VoxelMapManager::StateEstimation(StatesGroup &state_propagat)
   // cout << "[ Mapping ] ave_ekf_time: " << ave_ekf_time << "s, ave_build_residual_time: " << ave_build_residual_time << "s" << endl;
 }
 
+bool VoxelMapManager::refinementReady(const StatesGroup& prior) const
+{
+  if (fixed_map_) return true;
+  if (voxel_map_.empty() && (!adaptive_map_ || adaptive_map_->size() == 0)) return false;
+  // A new map is particularly sensitive to changing the sampled surfaces.
+  // Compare RMS pose uncertainty at SAIF's 2 m reference length with the
+  // LiDAR range noise. Recheck at every frame, including after IMU gaps.
+  const double pose_variance = prior.cov.block<3,3>(3,3).trace() +
+                               4. * prior.cov.block<3,3>(0,0).trace();
+  return pose_variance >= 0. && pose_variance <= 3. * std::pow(config_setting_.dept_err_, 2);
+}
+
 void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const InfoForm6 *vis_info, double q,
-                                          bool visual_guard_ready)
+                                          bool visual_guard_ready, bool provisional)
 {
   if (record_constraint_support_) {
     normal_counts_.setZero();
@@ -724,6 +795,8 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
   fused_last_ = FusedInfo6();
   rejection_reason_.clear();
   const bool directional=config_setting_.observability_en_;
+  const bool refine = !provisional && refinementReady(state_propagat);
+  reassociated_points_ = 0;
   effct_feat_num_ = 0;
   const int guard_frame_id = current_frame_id_++;
   static int dbg_sig_frames = 0;
@@ -793,6 +866,9 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
   int conv_count = 0;
   int used_iters = 0;
   int final_survivors = 0;
+  std::vector<uint8_t> refresh;
+  std::vector<int> matched_indices;
+  matched_indices.reserve(N);
   bool frame_guard_active = degenerate_guard_active_;
   double frame_lidar_info_scale = 1.0;
   map_update_blocked_ = false;
@@ -815,11 +891,35 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
     const M3D R = state_.rot_end;
     const M3D rot_var = state_.cov.block<3, 3>(0, 0);
     const M3D t_var = state_.cov.block<3, 3>(3, 3);
+    // Do not let a weak visual correction choose its own LiDAR correspondences.
+    // A frame can pass the failure detector with far less than half the
+    // expected visual support. Require at least half weight for a second search.
+    // Camera-timed pure LIO has no visual term and must not depend on its score.
+    const bool reliable_correction = !vis_info || config_setting_.force_lio_only_en_ ||
+        (visual_guard_ready && q_used >= std::max(.5, config_setting_.degenerate_visual_q_min_) &&
+         !frame_guard_active);
+    const bool retry = iter == 1 && refine && reliable_correction && config_setting_.selective_reassoc_en_;
+    if (retry) refresh.resize(N);
     for (int i = 0; i < N; i++)
     {
       pointWithVar &pv = pv_list_[i];
+      const V3D previous = pv.point_w;
       pv.point_b << feats_down_body_->points[i].x, feats_down_body_->points[i].y, feats_down_body_->points[i].z;
       pv.point_w << world_lidar->points[i].x, world_lidar->points[i].y, world_lidar->points[i].z;
+      if (retry) {
+        // Only the first correction may reopen association. Use the same
+        // grid as the map, and keep the propagated-state noise model.
+        const auto& cp = plane_cache_[i];
+        const auto key = [&](const V3D& p) {
+          return voxelKey(p, config_setting_.max_voxel_size_, config_setting_.ordered_neighbors_en_);
+        };
+        const double r = cp.valid ? cp.normal.dot(pv.point_w) + cp.d : 0.;
+        const bool stale = cp.valid && r * r > tau_L * cp.sigma2;
+        const bool moved = !cp.valid && (pv.point_w - previous).squaredNorm() >=
+                           std::pow(.5 * config_setting_.dept_err_, 2);
+        refresh[i] = stale || moved || !(key(previous) == key(pv.point_w));
+        reassociated_points_ += refresh[i];
+      }
       const M3D &body_cov = body_cov_list_[i];
       const M3D &cross = cross_mat_list_[i];
       pv.body_var = body_cov;
@@ -848,7 +948,8 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
     // First iteration (paper): full search fills plane_cache_; later iterates
     // reuse the cached correspondences.  Diagnostic reassoc_each_iter_en
     // restores the original FAST-LIVO2 behavior (re-match every iterate).
-    if (iter == 0 || config_setting_.reassoc_each_iter_en_)
+    const bool rematch_all = iter == 0 || config_setting_.reassoc_each_iter_en_;
+    if (rematch_all || (retry && reassociated_points_ > 0))
     {
       if (iter == 0)
       {
@@ -857,8 +958,10 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
         rg_diag_added_voxels_.store(0, std::memory_order_relaxed);
         rg_diag_candidates_.store(0, std::memory_order_relaxed);
       }
-      ptpl_list_.clear();
-      BuildResidualListOMP(pv_list_, ptpl_list_);
+      BuildResidualListOMP(pv_list_, ptpl_list_, rematch_all ? nullptr : &refresh, refine);
+      matched_indices.clear();
+      for (int i = 0; i < N; ++i)
+        if (plane_cache_[i].valid) matched_indices.push_back(i);
       if (iter == 0 && config_setting_.scale1_region_grow_en_)
       {
         printf("[ SA-RG ] calls=%d seed_ok=%d added_voxels=%d candidates=%d cached=%zu\n",
@@ -877,10 +980,10 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
     }
     const Eigen::Vector3d up = record_constraint_support_ ? state_propagat.gravity.normalized().eval() : Eigen::Vector3d::Zero();
     std::unordered_set<std::string> plane_keys;
-    for (int i = 0; i < N; i++)
+    for (int i : matched_indices)
     {
       CachedPlane &cp = plane_cache_[i];
-      if (!cp.valid) continue;
+      const bool refreshed = rematch_all || (retry && refresh[i]);
       const pointWithVar &pv = pv_list_[i];
 
       // Signed point-to-plane distance at the current iterate (Eq. 5)
@@ -888,7 +991,7 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
 
       // Eq.13: plane uncertainty + sensor-only point noise + epsilon0.
       // State uncertainty is already carried by the InEKF prior.
-      if (iter == 0 || config_setting_.reassoc_each_iter_en_)
+      if (refreshed)
       {
         Eigen::Matrix<double, 1, 6> Jnq;
         Jnq.block<1, 3>(0, 0) = pv.point_w - cp.center;
@@ -911,18 +1014,21 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
                     config_setting_.plane_var_scale_ * (Jnq * cp.plane_var * Jnq.transpose()).value() +
                     (cp.normal.transpose() * point_cov_used * cp.normal).value();
       }
-      if (iter == 0 || config_setting_.lidar_jacobian_recompute_en_ ||
-          config_setting_.reassoc_each_iter_en_)
+      if (refreshed || config_setting_.lidar_jacobian_recompute_en_)
       {
+        // A changed plane needs a new Jacobian in the same tangent as
+        // the untouched first-pass planes and the frozen visual form.
+        const M3D &R_jac = retry && !config_setting_.lidar_jacobian_recompute_en_ ?
+                           state_propagat.rot_end : R;
         if (g_right_invariant_en)
         {
           // Eq.6 right-invariant: h_rot = [R pI]x n = R [pI]x R^T n.
           cp.h.block<3, 1>(0, 0) =
-              R * cross_mat_list_[i] * R.transpose() * cp.normal;
+              R_jac * cross_mat_list_[i] * R_jac.transpose() * cp.normal;
         }
         else
         {
-          cp.h.block<3, 1>(0, 0) = cross_mat_list_[i] * R.transpose() * cp.normal;
+          cp.h.block<3, 1>(0, 0) = cross_mat_list_[i] * R_jac.transpose() * cp.normal;
         }
         cp.h.block<3, 1>(3, 0) = cp.normal;
       }
@@ -1061,9 +1167,8 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
     static int dbg_match = 0;
     if (dbg_match++ < 100000)
     {
-      int valid_cached = 0;
-      for (int i = 0; i < N; i++) if (plane_cache_[i].valid) valid_cached++;
-      printf("[ SA-LIO-MATCH ] N=%d candidates=%d survivors=%d\n", N, valid_cached, survivors);
+      printf("[ SA-LIO-MATCH ] N=%d candidates=%zu survivors=%d retried=%d\n",
+             N, matched_indices.size(), survivors, retry ? reassociated_points_ : 0);
     }
 
     // --- SAIF: subspace-aware fusion of the joint information form (Alg. 1) --
@@ -1232,7 +1337,6 @@ void VoxelMapManager::BuildVoxelMap()
     return;
   }
 
-  float voxel_size = config_setting_.max_voxel_size_;
   float planer_threshold = config_setting_.planner_threshold_;
   int max_layer = config_setting_.max_layer_;
   int max_points_num = config_setting_.max_points_num_;
@@ -1245,6 +1349,7 @@ void VoxelMapManager::BuildVoxelMap()
     pointWithVar pv;
     pv.point_w << feats_down_world_->points[i].x, feats_down_world_->points[i].y, feats_down_world_->points[i].z;
     V3D point_this(feats_down_body_->points[i].x, feats_down_body_->points[i].y, feats_down_body_->points[i].z);
+    pv.point_b = point_this;
     M3D var;
     calcBodyCov(point_this, config_setting_.dept_err_, config_setting_.beam_err_, var,
                 config_setting_.near_range_extra_m_, config_setting_.near_range_scale_m_);
@@ -1274,15 +1379,8 @@ void VoxelMapManager::BuildVoxelMap()
   for (uint i = 0; i < plsize; i++)
   {
     const pointWithVar p_v = input_points[i];
-    const double voxel_size =
-        config_setting_.adaptive_voxel_en_ ? voxelSizeForPoint(p_v.point_b) : voxel_size;
-    float loc_xyz[3];
-    for (int j = 0; j < 3; j++)
-    {
-      loc_xyz[j] = p_v.point_w[j] / voxel_size;
-      if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
-    }
-    VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
+    const double voxel_size = voxelSizeForPoint(p_v.point_b);
+    const auto position = voxelKey(p_v.point_w, voxel_size, config_setting_.ordered_neighbors_en_);
     auto iter = voxel_map_.find(position);
     if (iter != voxel_map_.end())
     {
@@ -1377,6 +1475,7 @@ VoxelMapManager::~VoxelMapManager()
 void VoxelMapManager::resetTracking()
 {
   last_update_succeeded_ = false;
+  reassociated_points_ = 0;
   plane_cache_.clear(); pv_list_.clear(); ptpl_list_.clear(); cross_mat_list_.clear(); body_cov_list_.clear();
   degenerate_update_=false; map_update_blocked_=false; degenerate_guard_active_=false;
   degenerate_bad_frames_=degenerate_good_frames_=current_frame_id_=0;
@@ -1418,7 +1517,8 @@ void VoxelMapManager::UpdateVoxelMap(const std::vector<pointWithVar> &input_poin
     return;
   }
 
-  float voxel_size = config_setting_.max_voxel_size_;
+  const double voxel_size = config_setting_.ordered_neighbors_en_ ? config_setting_.max_voxel_size_ :
+                            static_cast<float>(config_setting_.max_voxel_size_);
   float planer_threshold = config_setting_.planner_threshold_;
   int max_layer = config_setting_.max_layer_;
   int max_points_num = config_setting_.max_points_num_;
@@ -1427,13 +1527,7 @@ void VoxelMapManager::UpdateVoxelMap(const std::vector<pointWithVar> &input_poin
   for (uint i = 0; i < plsize; i++)
   {
     const pointWithVar p_v = input_points[i];
-    float loc_xyz[3];
-    for (int j = 0; j < 3; j++)
-    {
-      loc_xyz[j] = p_v.point_w[j] / voxel_size;
-      if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
-    }
-    VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
+    const auto position = voxelKey(p_v.point_w, voxel_size, config_setting_.ordered_neighbors_en_);
     auto iter = voxel_map_.find(position);
     if (iter != voxel_map_.end()) { voxel_map_[position]->UpdateOctoTree(p_v); }
     else
@@ -1460,20 +1554,15 @@ void VoxelMapManager::updateCoarseMap(const std::vector<pointWithVar> &input_poi
   // Dual-resolution diagnostic: a second octree at 2x the base voxel size
   // provides coarse-scale planes (e.g. a smooth ramp floor) for query points
   // whose fine voxel is non-planar.
-  const float voxel_size = 2.0f * config_setting_.max_voxel_size_;
+  const double voxel_size = config_setting_.ordered_neighbors_en_ ? 2. * config_setting_.max_voxel_size_ :
+                            static_cast<float>(2. * config_setting_.max_voxel_size_);
   const float planer_threshold = config_setting_.planner_threshold_;
   const int max_layer = config_setting_.max_layer_;
   const int max_points_num = config_setting_.max_points_num_;
   const std::vector<int> layer_init_num = config_setting_.layer_init_num_;
   for (const auto &p_v : input_points)
   {
-    float loc_xyz[3];
-    for (int j = 0; j < 3; j++)
-    {
-      loc_xyz[j] = p_v.point_w[j] / voxel_size;
-      if (loc_xyz[j] < 0) loc_xyz[j] -= 1.0f;
-    }
-    VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
+    const auto position = voxelKey(p_v.point_w, voxel_size, config_setting_.ordered_neighbors_en_);
     auto iter = voxel_map_coarse_.find(position);
     if (iter != voxel_map_coarse_.end())
     {
@@ -1497,8 +1586,11 @@ void VoxelMapManager::updateCoarseMap(const std::vector<pointWithVar> &input_poi
   }
 }
 
-void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, std::vector<PointToPlane> &ptpl_list)
+void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, std::vector<PointToPlane> &ptpl_list,
+                                           const std::vector<uint8_t> *refresh, bool allow_neighbors)
 {
+  if (refresh && (refresh->size() != pv_list.size() || plane_cache_.size() != pv_list.size()))
+    throw std::invalid_argument("Plane refresh mask size mismatch");
   if (config_setting_.adaptive_support_en_)
   {
     ptpl_list.clear();
@@ -1530,28 +1622,32 @@ void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, s
     return;
   }
 
-  int max_layer = config_setting_.max_layer_;
-  double voxel_size = config_setting_.max_voxel_size_;
-  double sigma_num = config_setting_.sigma_num_;
-  ptpl_list.clear();
-  plane_cache_.assign(pv_list.size(), CachedPlane());
+  const double voxel_size = config_setting_.max_voxel_size_;
+  const bool ordered = config_setting_.ordered_neighbors_en_;
   std::vector<PointToPlane> all_ptpl_list(pv_list.size());
-  // vector<bool> bit-packs adjacent flags; parallel writes to distinct
-  // indices can still race on the same storage word.
-  std::vector<uint8_t> useful_ptpl(pv_list.size(), 0U);
-  std::vector<size_t> index(pv_list.size());
-  for (size_t i = 0; i < index.size(); ++i)
-  {
-    index[i] = i;
-    useful_ptpl[i] = false;
+  if (refresh) {
+    // Expand the compact first-pass matches in source order. A replaced
+    // point has one vote even if its old and new planes both fit.
+    size_t previous = 0;
+    for (size_t i = 0; i < pv_list.size(); ++i) {
+      if (plane_cache_[i].valid) {
+        if (!(*refresh)[i]) all_ptpl_list[i] = ptpl_list.at(previous);
+        ++previous;
+      }
+    }
+  } else {
+    plane_cache_.assign(pv_list.size(), CachedPlane());
   }
+  ptpl_list.clear();
   #ifdef MP_EN
     omp_set_num_threads(MP_PROC_NUM);
     #pragma omp parallel for
   #endif
-  for (int i = 0; i < (int)index.size(); i++)
+  for (int i = 0; i < static_cast<int>(pv_list.size()); ++i)
   {
+    if (refresh && !(*refresh)[i]) continue;
     pointWithVar &pv = pv_list[i];
+    pv.normal.setZero();
     PointToPlane single_ptpl;
     bool is_sucess = false;
     if (config_setting_.baseline_lio_association_en_)
@@ -1561,47 +1657,38 @@ void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, s
       // SA octree selection remain available as experimental paths.
       const double voxel_size_q =
           config_setting_.adaptive_voxel_en_ ? voxelSizeForPoint(pv.point_b) : voxel_size;
-      float loc_xyz[3];
-      for (int j = 0; j < 3; j++)
-      {
-        loc_xyz[j] = pv.point_w[j] / voxel_size_q;
-        if (loc_xyz[j] < 0) { loc_xyz[j] -= 1.0; }
-      }
-      VOXEL_LOCATION position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
-      auto iter = voxel_map_.find(position);
+      const auto position = voxelKey(pv.point_w, voxel_size_q, ordered);
+      const auto iter = voxel_map_.find(position);
+      double prob = 0.;
       if (iter != voxel_map_.end())
-      {
-        VoxelOctoTree *current_octo = iter->second;
-        double prob = 0.0;
-        build_single_residual(pv, current_octo, 0, is_sucess, prob, single_ptpl);
-        if (!is_sucess)
-        {
-          VOXEL_LOCATION near_position = position;
-          if (loc_xyz[0] > (current_octo->voxel_center_[0] + current_octo->quater_length_)) { near_position.x = near_position.x + 1; }
-          else if (loc_xyz[0] < (current_octo->voxel_center_[0] - current_octo->quater_length_)) { near_position.x = near_position.x - 1; }
-          if (loc_xyz[1] > (current_octo->voxel_center_[1] + current_octo->quater_length_)) { near_position.y = near_position.y + 1; }
-          else if (loc_xyz[1] < (current_octo->voxel_center_[1] - current_octo->quater_length_)) { near_position.y = near_position.y - 1; }
-          if (loc_xyz[2] > (current_octo->voxel_center_[2] + current_octo->quater_length_)) { near_position.z = near_position.z + 1; }
-          else if (loc_xyz[2] < (current_octo->voxel_center_[2] - current_octo->quater_length_)) { near_position.z = near_position.z - 1; }
-          auto iter_near = voxel_map_.find(near_position);
-          if (iter_near != voxel_map_.end())
-          {
-            build_single_residual(pv, iter_near->second, 0, is_sucess, prob, single_ptpl);
-          }
-        }
+        build_single_residual(pv, iter->second, 0, is_sucess, prob, single_ptpl);
+      if (!is_sucess && ordered && allow_neighbors) {
+        visitNearbyCells(pv.point_w, position, voxel_size_q, config_setting_.neighbor_radius_ratio_,
+            [&](const VOXEL_LOCATION& nearby) {
+              const auto found = voxel_map_.find(nearby);
+              if (found != voxel_map_.end())
+                build_single_residual(pv, found->second, 0, is_sucess, prob, single_ptpl);
+            });
+      } else if (!is_sucess && iter != voxel_map_.end()) {
+        // Legacy FAST-LIVO2 lookup retained only for reproducible old profiles.
+        const auto* cell = iter->second;
+        auto shift = [&](int axis) {
+          float x = pv.point_w[axis] / voxel_size_q;
+          if (x < 0) x -= 1.f;
+          if (x > cell->voxel_center_[axis] + cell->quater_length_) return 1;
+          if (x < cell->voxel_center_[axis] - cell->quater_length_) return -1;
+          return 0;
+        };
+        const auto near = voxel_map_.find({position.x + shift(0), position.y + shift(1), position.z + shift(2)});
+        if (near != voxel_map_.end())
+          build_single_residual(pv, near->second, 0, is_sucess, prob, single_ptpl);
       }
       if (!is_sucess && config_setting_.coarse_map_fallback_en_)
       {
         // Dual-resolution fallback: query the 2x-coarse octree for a plane
         // (e.g. a smooth ramp floor whose fine voxel is non-planar).
         const double coarse_size = 2.0 * voxel_size_q;
-        float cloc[3];
-        for (int j = 0; j < 3; j++)
-        {
-          cloc[j] = pv.point_w[j] / coarse_size;
-          if (cloc[j] < 0) cloc[j] -= 1.0;
-        }
-        VOXEL_LOCATION cpos((int64_t)cloc[0], (int64_t)cloc[1], (int64_t)cloc[2]);
+        const auto cpos = voxelKey(pv.point_w, coarse_size, ordered);
         auto iter_c = voxel_map_coarse_.find(cpos);
         if (iter_c != voxel_map_coarse_.end())
         {
@@ -1619,7 +1706,6 @@ void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, s
     }
     if (is_sucess)
     {
-      useful_ptpl[i] = true;
       all_ptpl_list[i] = single_ptpl;
       // Cache the correspondence: plane geometry does not change across
       // iterations, so later iterations recompute only the distance (O(N)).
@@ -1631,12 +1717,12 @@ void VoxelMapManager::BuildResidualListOMP(std::vector<pointWithVar> &pv_list, s
     }
     else
     {
-      useful_ptpl[i] = false;
+      plane_cache_[i].valid = false;
     }
   }
-  for (size_t i = 0; i < useful_ptpl.size(); i++)
+  for (size_t i = 0; i < pv_list.size(); ++i)
   {
-    if (useful_ptpl[i]) { ptpl_list.push_back(all_ptpl_list[i]); }
+    if (plane_cache_[i].valid) ptpl_list.push_back(all_ptpl_list[i]);
   }
 }
 
