@@ -165,8 +165,8 @@ def execute(out,plan,bindings):
     worker=a.BIN/'ncd_motion_match'
     file=out/'plan.json';c.write_json(file,plan)
     sources=(worker,a.ROOT/'devel/lib/liblocalization.so',a.ROOT/'.deps/install/lib/libkiss_matcher_core.a',
-             a.PACKAGE/'tools/ncd_motion_match.cpp',a.PACKAGE/'tools/ncd_polar.h',
-             a.PACKAGE/'src/kiss_relocalizer.cpp',Path(__file__).resolve())
+             a.PACKAGE/'tools/ncd/ncd_motion_match.cpp',a.PACKAGE/'tools/ncd/ncd_polar.h',
+             a.PACKAGE/'src/localization/kiss_relocalizer.cpp',Path(__file__).resolve())
     receipt=dict(plan=c.sha(file),bindings=bindings,complete=False,
                  hardware=dict(machine=platform.machine(),host=platform.node(),cpus=sorted(os.sched_getaffinity(0)),
                                threads=plan['parameters']['threads']),

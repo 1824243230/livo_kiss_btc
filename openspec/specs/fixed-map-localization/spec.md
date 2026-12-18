@@ -4,7 +4,7 @@
 
 在已加载的先验地图中从静止观测恢复机体位姿，持续判断跟踪质量，并向 ROS 使用者报告位姿是否有效。
 
-实现与场景依据见 [定位启动文件](../../../src/sa_livo/launch/localization.launch)、[定位状态机](../../../src/sa_livo/src/localization_manager.cpp)、[全局配准](../../../src/sa_livo/src/kiss_relocalizer.cpp)、[恢复位姿变换](../../../src/sa_livo/include/localization_state.h)、[ROS 接口实现](../../../src/sa_livo/src/LIVMapperLocalization.cpp)、[位姿发布检查](../../../src/sa_livo/src/LIVMapper.cpp)、[生命周期测试](../../../src/sa_livo/tests/relocalization_lifecycle_test.cpp) 和 [运行时测试](../../../src/sa_livo/tests/localization_runtime_test.cpp)。
+实现与场景依据见 [定位启动文件](../../../src/sa_livo/launch/localization.launch)、[定位状态机](../../../src/sa_livo/src/localization/localization_manager.cpp)、[全局配准](../../../src/sa_livo/src/localization/kiss_relocalizer.cpp)、[恢复位姿变换](../../../src/sa_livo/include/localization_state.h)、[ROS 接口实现](../../../src/sa_livo/src/mapper/LIVMapperLocalization.cpp)、[位姿发布检查](../../../src/sa_livo/src/mapper/LIVMapper.cpp)、[生命周期测试](../../../src/sa_livo/tests/relocalization_lifecycle_test.cpp) 和 [运行时测试](../../../src/sa_livo/tests/localization_runtime_test.cpp)。
 
 ## Requirements
 

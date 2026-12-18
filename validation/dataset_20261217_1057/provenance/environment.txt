@@ -1,0 +1,21 @@
+2026-12-17T11:04:51,856785175+08:00
+Linux 7.0.0-44-generic x86_64
+NAME="Ubuntu"
+VERSION="20.04.6 LTS (Focal Fossa)"
+ID=ubuntu
+ID_LIKE=debian
+PRETTY_NAME="Ubuntu 20.04.6 LTS"
+VERSION_ID="20.04"
+HOME_URL="https://www.ubuntu.com/"
+SUPPORT_URL="https://help.ubuntu.com/"
+BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/"
+PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy"
+VERSION_CODENAME=focal
+UBUNTU_CODENAME=focal
+noetic
+1.17.4
+架构：                                   x86_64
+型号名称：                               Intel(R) Core(TM) Ultra 7 256V
+3.8.10 (default, Mar 18 2025, 20:04:55) 
+[GCC 9.4.0]
+1.24.4 1.10.1

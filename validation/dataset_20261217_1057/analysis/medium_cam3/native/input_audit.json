@@ -1,0 +1,48 @@
+{
+  "reference": "provenance/medium_cam3_input.json",
+  "mapper": {
+    "camera": {
+      "count": 5730,
+      "first_ns": 1625135499978210002,
+      "last_ns": 1625135690935189447,
+      "stamp_hash": 2605191289105164324
+    },
+    "lidar": {
+      "count": 1910,
+      "first_ns": 1625135499888799488,
+      "last_ns": 1625135690778301696,
+      "stamp_hash": 10687172981289127933
+    },
+    "imu": {
+      "count": 38158,
+      "first_ns": 1625135499987270602,
+      "last_ns": 1625135690986859247,
+      "stamp_hash": 10521577925975403651
+    }
+  },
+  "mapper_matches_bag": {
+    "camera": true,
+    "lidar": true,
+    "imu": true
+  },
+  "camera_admission": {
+    "queued": 5730,
+    "rate_filtered": 0,
+    "queue_evictions": 0
+  },
+  "all_camera_frames_queued": true,
+  "native_input": true,
+  "verified_unsolved_tail_ns": [
+    1625135690901857847,
+    1625135690935189447
+  ],
+  "camera_event_hash_verified": true,
+  "initialization_and_rejections": {
+    "initializing": 6
+  },
+  "map_reasons": {
+    "accepted": 5722
+  },
+  "camera_headers_without_observation_row": 2,
+  "synchronized_slice_sha256": "2b4b9dd8814181b6d2186013be565af6fe0293cf3359435b1c4e2656ab98616c"
+}

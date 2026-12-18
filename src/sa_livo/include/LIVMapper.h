@@ -96,7 +96,21 @@ public:
   uint64_t provisional_revision_=0;
   size_t provisional_slices_=0;
   bool visual_established_=false;
+  unsigned visual_ready_streak_=0;
+  double visual_last_good_=-1.;
+  uint64_t visual_revision_=0;
+  void updateVisualTracking(double q, double stamp);
   double weak_since_=-1.;
+  double scan_recovery_min_gate_=0.;
+  // One timestamp per strong source scan in the confirmation interval.
+  // Only admission consumes its earlier corroborating evidence.
+  struct RecoveryScan {
+    int64_t stamp_ns=0;
+    int64_t last_id=0;
+    uint64_t revision=0;
+  };
+  std::deque<RecoveryScan> recovery_scans_;
+  bool confirmedGeometry(double stamp, bool healthy);
   std::ofstream rejected_observations_;
   uint64_t event_point_hash_=0, event_imu_hash_=0;
   size_t event_point_count_=0,event_imu_count_=0;
@@ -290,6 +304,7 @@ public:
   void lagSmooth();
   void baAppendFrame(const InfoForm6 &info, double q);
   bool baRun();
+  bool applyBaColorPose(ColorFrameSnapshot &frame) const;
   void writeTrajectory();
 
   std::atomic<bool> lidar_map_inited{false};

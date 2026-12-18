@@ -1,4 +1,4 @@
-#include "../tools/ncd_polar.h"
+#include "ncd_polar.h"
 #include <iostream>
 int main() {
   using namespace ncd_polar;

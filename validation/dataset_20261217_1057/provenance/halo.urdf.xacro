@@ -1,0 +1,26 @@
+<?xml version="1.0" ?>
+<robot name="halo" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <xacro:include filename="$(find halo_description)/urdf/alphasense.urdf.xacro" />
+  <xacro:include filename="$(find ouster_description)/urdf/ouster.urdf.xacro" />
+  <link name="base" />
+  <xacro:alphasense parent="base">
+    <origin xyz="32e-3 0.15e-3 47.7e-3" rpy="0 0 0" />
+  </xacro:alphasense>
+  <link name="body">
+    <visual>
+      <geometry>
+        <mesh filename="package://halo_description/urdf/meshes/halo_body.dae" />
+      </geometry>
+    </visual>
+  </link>
+  <joint name="body_to_base_mount" type="fixed">
+    <origin xyz="0 0 0" rpy="0 0 0" />
+    <parent link="base" />
+    <child link="body" />
+  </joint>
+
+  <xacro:os_device parent="base">
+    <origin xyz="1e-3 0 90.683e-3" rpy="0 0 0"/>
+  </xacro:os_device>
+  
+</robot>

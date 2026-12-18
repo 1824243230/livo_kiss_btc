@@ -1,0 +1,18 @@
+Replaying livo into /home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/hilti/recommended
+SE(3) alignment on 766/789 IMU GT samples [1649856230023408000, 1649856314319139000] ns
+Native input counts (IMU/LiDAR/cam0) 43656/1094/4376, cam0 headers verified, zero filtered/evicted
+REVIEW flags possible tracking loss on this walk only (peak >10 m/s or map updates paused >5 s).
+run                      RMSE_cm   RMSE_deg   P95_ms   P99_ms  admitted   no_GT_s  init input_sha256 peak_m/s max_stop_s end_stop_s flag
+recommended               7.1481     1.4216   10.617   14.455  3554/4154    22.694    30 204d63724fcb    1.573      1.950      0.000 -
+Replaying livo into /home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/hilti/robust
+SE(3) alignment on 766/789 IMU GT samples [1649856230023408000, 1649856314319139000] ns
+Native input counts (IMU/LiDAR/cam0) 43656/1094/4376, cam0 headers verified, zero filtered/evicted
+REVIEW flags possible tracking loss on this walk only (peak >10 m/s or map updates paused >5 s).
+run                      RMSE_cm   RMSE_deg   P95_ms   P99_ms  admitted   no_GT_s  init input_sha256 peak_m/s max_stop_s end_stop_s flag
+robust                    7.3803     1.5377   11.280   15.647  3638/4154    22.694    30 204d63724fcb    1.613      1.700      0.000 -
+SE(3) alignment on 766/789 IMU GT samples [1649856230023408000, 1649856314319139000] ns
+Native input counts (IMU/LiDAR/cam0) 43656/1094/4376, cam0 headers verified, zero filtered/evicted
+REVIEW flags possible tracking loss on this walk only (peak >10 m/s or map updates paused >5 s).
+run                      RMSE_cm   RMSE_deg   P95_ms   P99_ms  admitted   no_GT_s  init input_sha256 peak_m/s max_stop_s end_stop_s flag
+recommended               7.1481     1.4216   10.617   14.455  3554/4154    22.694    30 204d63724fcb    1.573      1.950      0.000 -
+robust                    7.3803     1.5377   11.280   15.647  3638/4154    22.694    30 204d63724fcb    1.613      1.700      0.000 -

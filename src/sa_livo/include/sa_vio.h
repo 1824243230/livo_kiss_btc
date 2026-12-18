@@ -59,6 +59,7 @@ struct SAWindowFrame
 
   int id = -1;
   double t = 0.0;
+  double last_supported = 0.0;            // last low-motion match, independent of BA timestamp
   M3D R_w;                                // world rotation at frame time
   V3D p_w;                                // world position at frame time
   cv::Mat img;                            // gray reference image (viz/debug)
@@ -71,6 +72,7 @@ struct SAWindowFrame
 struct SAVioConfig
 {
   bool local_quality_en = false;
+  double reference_age_s = 0.;  // Positive limits the age of unsupported visual references.
   int window_size = 5;              // W
   int patch_spacing = 8;            // sp → ρ = max(1, ⌊sp/2⌋ − 1)
   int max_obs_per_frame = 100;      // Nobs per-frame cap (stride downsampling)
@@ -144,7 +146,8 @@ public:
   // Pre-loop visual information form (Sect. VI-D/G). Computed once at the
   // propagated state x0 and frozen across all joint InEKF iterations.
   // Returns false (ΛV = 0, q = 0) when the window is empty.
-  bool buildVisualInfoForm(const cv::Mat &img, const StatesGroup &x0, InfoForm6 &out, double &q);
+  bool buildVisualInfoForm(const cv::Mat &img, const StatesGroup &x0, InfoForm6 &out,
+                           double &q, double frame_time=0.);
 
   // After the joint update: create the new window frame from the current
   // image and LiDAR-anchored points, evict the oldest frame.
@@ -153,6 +156,7 @@ public:
 
   void reset() {
     local_={}; window_.clear(); frame_counter_ = 0; q_last_=rrms_last_=0.0; n_valid_=n_rej_=0;
+    last_image_time_=-1.;
     img_cp_.release(); img_gray_.release();
     used_points_.clear();
   }
@@ -201,16 +205,21 @@ private:
   void toGray(const cv::Mat &in, cv::Mat &out);
   double sampleBilinear(const cv::Mat &img, double x, double y) const;
   void sampleCross(const cv::Mat &img, const V2D &px, std::array<float, SA_PATCH_NUM> &vals) const;
-  void computeGradientFields(const cv::Mat &img);
   void gradientAt(double x, double y, double &gx, double &gy) const;
 
   // Project a world point with state x → camera frame + pixel
   bool projectPoint(const StatesGroup &x, const V3D &pos_w, V3D &pc, V2D &px) const;
   void computeProjectionJacobian(const V3D &pc, MD(2, 3) &J) const;
 
-  // Per-frame affine brightness estimation (Eq. 21), gradient-weighted LSQ
-  bool estimateAffine(const cv::Mat &img_cur, const StatesGroup &x0, SAWindowFrame &f,
-                      double &rrms_for_q) const;
+  struct ProjectedPatch {
+    V3D pc;
+    V2D px;
+    bool valid = false;
+    std::array<float, SA_PATCH_NUM> cur;
+  };
+  // Append projections in observation order, including failed projections.
+  void projectAndEstimateAffine(const StatesGroup &x0, SAWindowFrame &f,
+                                std::vector<ProjectedPatch> &patches) const;
 
   // Observation selection for a new window frame (Sect. VI-B)
   void selectObservations(const cv::Mat &img, const StatesGroup &x,
@@ -222,10 +231,11 @@ private:
   V3D Pli_, Pcl_, Pci_;
 
   std::deque<SAWindowFrame> window_;
+  double last_image_time_=-1.;
   int frame_counter_ = 0;
 
   // Per-call temporaries
-  cv::Mat img_cp_, img_gray_, gx_, gy_;
+  cv::Mat img_cp_, img_gray_;
   int n_valid_ = 0, n_rej_ = 0;
   double res_mean_ = 0.0;   // running sum of accepted photometric residuals
   int res_cnt_ = 0;

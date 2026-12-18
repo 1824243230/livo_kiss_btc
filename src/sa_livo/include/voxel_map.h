@@ -105,6 +105,10 @@ typedef struct VoxelMapConfig
                                             //   λmin-only is_plane_ test + no planar freeze
   bool reassoc_each_iter_en_ = false;        // rebuild LiDAR correspondences every
                                             //   InEKF iteration (original StateEstimation behavior)
+  bool ordered_neighbors_en_ = false;  // octree plane search across nearby cell boundaries
+  bool closest_to_center_en_ = false;
+  double neighbor_radius_ratio_ = 0.25; // search radius as a fraction of the root voxel edge
+  bool selective_reassoc_en_ = false;  // retry displaced or stale associations once
   bool force_lio_only_en_ = false;           // zero the visual info in the joint
                                             //   update (keeps img-aligned cadence)
   bool sigma2_full_state_cov_en_ = false;    // Eq.15 uses full Eq.12 world covariance
@@ -449,7 +453,8 @@ public:
   // Before the visual frontend has acquired its first reliable tracks,
   // visual information can contribute but its absence cannot signal loss.
   void JointStateEstimation(StatesGroup &state_propagat, const InfoForm6 *vis_info, double q,
-                            bool visual_guard_ready=true);
+                            bool visual_guard_ready=true, bool provisional=false);
+  bool refinementReady(const StatesGroup& prior) const;
 
   void TransformLidar(const Eigen::Matrix3d rot, const Eigen::Vector3d t, const PointCloudXYZI::Ptr &input_cloud,
                       pcl::PointCloud<pcl::PointXYZI>::Ptr &trans_cloud);
@@ -463,7 +468,9 @@ public:
   // given state and insert them into the map WITHOUT a state update.
   void seedMap(const StatesGroup &state);
 
-  void BuildResidualListOMP(std::vector<pointWithVar> &pv_list, std::vector<PointToPlane> &ptpl_list);
+  void BuildResidualListOMP(std::vector<pointWithVar> &pv_list, std::vector<PointToPlane> &ptpl_list,
+                            const std::vector<uint8_t> *refresh = nullptr, bool allow_neighbors = true);
+  int reassociated_points_ = 0;
 
   void build_single_residual(pointWithVar &pv, const VoxelOctoTree *current_octo, const int current_layer, bool &is_sucess, double &prob,
                              PointToPlane &single_ptpl);

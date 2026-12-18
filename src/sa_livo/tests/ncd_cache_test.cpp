@@ -1,7 +1,7 @@
 #include <kiss_matcher/ROBINMatching.hpp>
 #include "localization_fixture.h"
 #include "ncd_search_trace.h"
-#include "../src/gicp_target_search.h"
+#include "gicp_target_search.h"
 #include <iostream>
 #include <stdexcept>
 

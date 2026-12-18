@@ -1,0 +1,15 @@
+# Joint LIVO mapping with the exp18 degeneracy profile.
+preprocess:
+  closest_to_center_en: false
+lio:
+  ordered_neighbors_en: true
+  neighbor_radius_ratio: 0.25
+  selective_reassoc_en: false
+saif:
+  # Require independent LiDAR support as well as a strong joint solve.
+  scan_recovery_min_gate: 0.20
+sa_vio:
+  # Age since the last corroborated match, in exposure time.
+  reference_age_s: 0.25
+  adaptive_noise_en: true
+  adaptive_noise_min_sigma: 2.0

@@ -253,10 +253,10 @@ def software_files():
     entries=[a.ROOT/'scripts'/(name+'.py') for name in scripts]
     entries.extend(a.BIN/name for name in ('ncd_graph_study','ncd_motion_match','ncd_loop_graph','ncd_btc_replay','fastlivo_mapping'))
     entries.extend(a.ROOT/'devel/lib'/('lib'+name+'.so') for name in ('lio','laser_mapping','loop_closure','loop_geometry','localization','btc_core'))
-    entries.extend(a.PACKAGE/path for path in ('tools/ncd_motion_match.cpp','tools/ncd_polar.h','tools/ncd_loop_graph.cpp',
-        'tools/ncd_graph_study.cpp','tools/ncd_btc_replay.cpp','src/kiss_relocalizer.cpp','src/localization_map.cpp',
-        'src/loop_closure.cpp','src/loop_geometry.cpp','src/registration_features.h','src/voxel_map.cpp','src/LIVMapper.cpp',
-        'src/LIVMapperLoop.cpp','include/ncd_search_trace.h','include/localization.h','include/voxel_map.h','include/LIVMapper.h'))
+    entries.extend(a.PACKAGE/path for path in ('tools/ncd/ncd_motion_match.cpp','tools/ncd/ncd_polar.h','tools/ncd/ncd_loop_graph.cpp',
+        'tools/ncd/ncd_graph_study.cpp','tools/ncd/ncd_btc_replay.cpp','src/localization/kiss_relocalizer.cpp','src/localization/localization_map.cpp',
+        'src/loop/loop_closure.cpp','src/loop/loop_geometry.cpp','src/localization/registration_features.h','src/frontend/voxel_map.cpp','src/mapper/LIVMapper.cpp',
+        'src/mapper/LIVMapperLoop.cpp','include/ncd_search_trace.h','include/localization.h','include/voxel_map.h','include/LIVMapper.h'))
     entries.extend(a.ROOT/path for path in ('src/btc_descriptor/src/btc.cpp','src/btc_descriptor/include/btc.h',
         'src/kiss_matcher/kiss_matcher/core/kiss_matcher/ROBINMatching.cpp',
         'src/kiss_matcher/kiss_matcher/core/kiss_matcher/ROBINMatching.hpp','.deps/install/lib/libkiss_matcher_core.a'))

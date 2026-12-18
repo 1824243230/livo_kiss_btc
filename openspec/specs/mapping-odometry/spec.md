@@ -4,7 +4,7 @@
 
 根据同步观测估计 IMU 机体位姿，维护建图会话的体素地图，并向 ROS 和评估文件输出带时间戳的结果。
 
-实现与场景依据见 [节点主循环及发布逻辑](../../../src/sa_livo/src/LIVMapper.cpp)、[惯性传播](../../../src/sa_livo/src/IMU_Processing.cpp)、[视觉观测](../../../src/sa_livo/src/sa_vio.cpp)、[信息融合](../../../src/sa_livo/src/saif.cpp)、[前端评估输出](../../../src/sa_livo/src/LIVMapperLoop.cpp) 和 [估计结果测试](../../../src/sa_livo/tests/estimation_result_test.cpp)。
+实现与场景依据见 [节点主循环及发布逻辑](../../../src/sa_livo/src/mapper/LIVMapper.cpp)、[惯性传播](../../../src/sa_livo/src/frontend/IMU_Processing.cpp)、[视觉观测](../../../src/sa_livo/src/frontend/sa_vio.cpp)、[信息融合](../../../src/sa_livo/src/frontend/saif.cpp)、[前端评估输出](../../../src/sa_livo/src/mapper/LIVMapperLoop.cpp) 和 [估计结果测试](../../../src/sa_livo/tests/estimation_result_test.cpp)。
 
 ## Requirements
 

@@ -189,7 +189,7 @@ def replay(out, case, *, partition=None, source=None):
     cmd=['roslaunch','sa_livo','ncd_accuracy.launch','params:='+str(folder/'launch.yaml'),'output:='+str(folder)]
     effective=baseline.verified_params(cmd,expected,set())
     paths=[BIN/'fastlivo_mapping',ROOT/'devel/lib/liblaser_mapping.so',ROOT/'devel/lib/libloop_closure.so',
-           PACKAGE/'launch/ncd_accuracy.launch',PACKAGE/'src/LIVMapper.cpp',PACKAGE/'src/loop_closure.cpp',Path(__file__)]
+           PACKAGE/'launch/ncd_accuracy.launch',PACKAGE/'src/mapper/LIVMapper.cpp',PACKAGE/'src/loop/loop_closure.cpp',Path(__file__)]
     receipt.update(params=effective,command=cmd,bag_sha256=input_digest,origin_bag_sha256=m['files'][m['sequences'][sequence]['bag']],
                    software={str(p):c.sha(p) for p in paths})
     c.write_json(folder/'replay.json',receipt)

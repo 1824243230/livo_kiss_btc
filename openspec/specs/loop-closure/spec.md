@@ -4,7 +4,7 @@
 
 在前端里程计之外检测历史子图重访，生成经过几何和时序验证的回环约束，并导出校正轨迹与地图。
 
-实现与场景依据见 [建图入口](../../../src/sa_livo/launch/mapping_livo_loop.launch)、[前端快照与启动检查](../../../src/sa_livo/src/LIVMapperLoop.cpp)、[回环后端](../../../src/sa_livo/src/loop_closure.cpp)、[BTC 候选检索](../../../src/btc_descriptor/src/btc.cpp)、[配准与位姿图](../../../src/sa_livo/src/loop_geometry.cpp) 和 [回环流水线测试](../../../src/sa_livo/tests/loop_pipeline_test.cpp)。
+实现与场景依据见 [建图入口](../../../src/sa_livo/launch/mapping_livo_loop.launch)、[前端快照与启动检查](../../../src/sa_livo/src/mapper/LIVMapperLoop.cpp)、[回环后端](../../../src/sa_livo/src/loop/loop_closure.cpp)、[BTC 候选检索](../../../src/btc_descriptor/src/btc.cpp)、[配准与位姿图](../../../src/sa_livo/src/loop/loop_geometry.cpp) 和 [回环流水线测试](../../../src/sa_livo/tests/loop_pipeline_test.cpp)。
 
 ## Requirements
 
