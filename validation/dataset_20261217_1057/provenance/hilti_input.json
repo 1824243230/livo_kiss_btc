@@ -1,0 +1,85 @@
+{
+  "path": "dataset/Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag",
+  "bytes": 8657654860,
+  "duration_s": 109.36818838119507,
+  "all_topics": {
+    "/Point_name": {
+      "type": "std_msgs/String",
+      "count": 3
+    },
+    "/alphasense/cam0/image_raw": {
+      "type": "sensor_msgs/Image",
+      "count": 4376
+    },
+    "/alphasense/cam1/image_raw": {
+      "type": "sensor_msgs/Image",
+      "count": 4376
+    },
+    "/alphasense/cam2/image_raw": {
+      "type": "sensor_msgs/Image",
+      "count": 4376
+    },
+    "/alphasense/cam3/image_raw": {
+      "type": "sensor_msgs/Image",
+      "count": 4376
+    },
+    "/alphasense/cam4/image_raw": {
+      "type": "sensor_msgs/Image",
+      "count": 4376
+    },
+    "/alphasense/imu": {
+      "type": "sensor_msgs/Imu",
+      "count": 43656
+    },
+    "/hesai/pandar": {
+      "type": "sensor_msgs/PointCloud2",
+      "count": 1094
+    }
+  },
+  "topics": {
+    "lidar": "/hesai/pandar",
+    "imu": "/alphasense/imu",
+    "camera": "/alphasense/cam0/image_raw"
+  },
+  "streams": {
+    "lidar": {
+      "count": 1094,
+      "first_ns": 1649856227623466000,
+      "last_ns": 1649856336918471000,
+      "stamp_hash": 1454484332834996549,
+      "mean_hz": 10.000457019970858
+    },
+    "imu": {
+      "count": 43656,
+      "first_ns": 1649856227670770220,
+      "last_ns": 1649856337028370317,
+      "stamp_hash": 16143012597481180034,
+      "mean_hz": 399.19493442868253
+    },
+    "camera": {
+      "count": 4376,
+      "first_ns": 1649856227642633620,
+      "last_ns": 1649856337010822017,
+      "stamp_hash": 18183537515285585476,
+      "mean_hz": 40.002491255674926
+    }
+  },
+  "camera_tail_ns": [
+    1649856336635845317,
+    1649856336660843717,
+    1649856336685842117,
+    1649856336710840617,
+    1649856336735839017,
+    1649856336760837517,
+    1649856336785836017,
+    1649856336810834417,
+    1649856336835832917,
+    1649856336860831317,
+    1649856336885829817,
+    1649856336910828217,
+    1649856336935826617,
+    1649856336960825117,
+    1649856336985823517,
+    1649856337010822017
+  ]
+}

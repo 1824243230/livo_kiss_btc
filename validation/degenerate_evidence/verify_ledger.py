@@ -1,5 +1,17 @@
 from pathlib import Path
 import collections,sys,re,subprocess
+
+def current_path(path):
+ # Archived references predate the module directories. Require a unique match
+ # under the original src/ or tools/ tree, even for duplicate basenames.
+ path=Path(path)
+ if path.suffix in ('.cpp','.h') and path.parent.parts[-3:] in (
+     ('src','sa_livo','src'), ('src','sa_livo','tools')) and not path.exists():
+  matches=list(path.parent.glob('*/'+path.name))
+  assert len(matches)==1,(path,matches)
+  return matches[0]
+ return path
+
 r=Path('openspec/changes/archive/2026-12-13-improve-degenerate-mapping-and-global-relocalization')
 old=Path('openspec/changes/archive/2026-12-13-improve-observability-and-offline-mapping')
 e=Path('validation/degenerate_evidence/final')
@@ -36,7 +48,7 @@ assert set(sc)==set((q,s) for q,s,*_ in rows)
 assert set(req)==set(x[0] for x in rows)
 assert len(rows)==len(set(x[3] for x in rows))
 tasks={}; hours=0;prev='无'
-cmake=Path('src/sa_livo/CMakeLists.txt').read_text()
+cmake=Path('src/sa_livo/cmake/Tests.cmake').read_text()
 assert t.count('- [x] ')==(18 if pending else 19)
 for part in re.split(r'(?m)^- \[[x ]\] ',t)[1:]:
  n=part.split()[0];assert n not in tasks
@@ -45,7 +57,7 @@ for part in re.split(r'(?m)^- \[[x ]\] ',t)[1:]:
  prev=n
  hours+=int(fields['估时'].split()[0]);tasks[n]=(fields['覆盖 scenario'].split(' / '),fields['文件'])
  for path in re.findall(r'`([^\x60]*)`',fields['文件']):
-  assert Path(path).is_file() or Path(path).name in ['run_degenerate.py','degenerate_contract.py','score_degenerate.py'],path
+  assert current_path(path).is_file() or Path(path).name in ['run_degenerate.py','degenerate_contract.py','score_degenerate.py'],path
  if fields['验证'].startswith('`T '):
   for test in fields['验证'].split('`')[1].split()[1:]:
    assert 'add_test(NAME '+test+' ' in cmake,test
@@ -65,7 +77,7 @@ links=0
 for doc in r.rglob('*.md'):
  data=doc.read_text()
  for link in re.findall(r'\]\(([^)]+)\)',data):
-  dest=(doc.parent/link.split('#')[0]);assert dest.exists(),(doc,link)
+  dest=current_path(doc.parent/link.split('#')[0]);assert dest.exists(),(doc,link)
   if '#L' in link: assert len(dest.read_bytes().splitlines())>=int(link.split('#L')[-1])
   links+=1
  assert all(line==line.rstrip() for line in data.splitlines())

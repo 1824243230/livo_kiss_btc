@@ -8,7 +8,7 @@ mode=${1:-livo}
 case "$mode" in
   livo) lio=false ;;
   lio)  lio=true ;;
-  *) echo "Usage: $0 [livo|lio] [control|closest|neighbors|retry|combined|all|recommended] ..." >&2; exit 2 ;;
+  *) echo "Usage: $0 [livo|lio] [control|closest|neighbors|retry|combined|all|recommended|robust] ..." >&2; exit 2 ;;
 esac
 if (( $# )); then shift; fi
 if (( $# == 0 )); then set -- control closest neighbors retry combined all; fi
@@ -22,6 +22,7 @@ for name in "$@"; do
   case "$name" in
     control) ;;
     recommended) ;;
+    robust) [[ "$mode" == livo ]] || { echo "robust requires livo" >&2; exit 2; } ;;
     closest) closest=true ;;
     neighbors) neighbors=true ;;
     retry) retry=true ;;
@@ -35,7 +36,9 @@ for name in "$@"; do
   echo "Replaying $mode into $dest"
   args=(sa_livo hilti_exp18.launch "direct_bag_path:=$bag" "output_dir:=$dest"
         loop_enabled:=false record_observations:=true "lio_only:=$lio")
-  if [[ "$name" == recommended ]]; then
+  if [[ "$name" == robust ]]; then
+    args+=(robust_livo:=true)
+  elif [[ "$name" == recommended ]]; then
     args+=(super_lio:=true)
   else
     profile="$dest/profile.yaml"

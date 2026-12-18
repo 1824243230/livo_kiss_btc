@@ -13,7 +13,7 @@ trap clean_mixed_probe EXIT
 rays="$root/validation/hawkins_geometry/runs/final/localization/C5/assets/outbound.rays"
 cp check.cpp "$work"
 for variant in baseline unsafe-control guarded; do
-  cp "$root"/src/sa_livo/{src/map_evidence.cpp,include/map_evidence.h} "$work"
+  cp "$root"/src/sa_livo/{src/localization/map_evidence.cpp,include/map_evidence.h} "$work"
   if [[ $variant != baseline ]]; then
     patch -s -d "$work" -p4 < "$variant.patch"
   fi

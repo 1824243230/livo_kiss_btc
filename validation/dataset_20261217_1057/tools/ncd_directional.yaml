@@ -1,0 +1,12 @@
+# Directional solver for NCD. Use the same fixed-size association for both profiles.
+saif:
+  baseline_lio_association_en: true
+  observability_en: true
+  observability_tau: 1.0
+  relative_prior_gate_en: true
+  sigma_min_adaptive_en: true
+  sigma_min_lambda_max_scale: 0.10
+  degenerate_guard_en: true
+  degenerate_attitude_hold: true
+sa_vio:
+  local_quality_en: true

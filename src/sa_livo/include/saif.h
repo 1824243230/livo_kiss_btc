@@ -93,6 +93,10 @@ struct FusedInfo6
   int geometric_rank = 0, observable_rank = 0;
   size_t supports = 0;
   double mean_innovation = 0.;
+  // Keep the full whitened form. Its diagonal in the joint eigenbasis
+  // (lidar_gain) can hide a weak LiDAR direction.
+  Eigen::Matrix<double,6,6> whitened_lidar = Eigen::Matrix<double,6,6>::Zero();
+  double minimumLidarGate(double tau) const;
   Eigen::Matrix<double,6,1> lidar_gain = Eigen::Matrix<double,6,1>::Zero();
   Eigen::Matrix<double,6,1> visual_gain = Eigen::Matrix<double,6,1>::Zero();
   Eigen::Matrix<double,6,6> directions = Eigen::Matrix<double,6,6>::Zero();

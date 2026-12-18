@@ -1,0 +1,8 @@
+Reading /home/hyh/livo_kiss_btc/dataset/2021-07-01-10-37-38-quad-easy/2021-07-01-10-37-38-quad-easy.bag
+easy_cam0 {'lidar': 1991, 'imu': 39763, 'camera': 5971}
+easy_cam3 {'lidar': 1991, 'imu': 39763, 'camera': 5970}
+Reading /home/hyh/livo_kiss_btc/dataset/2021-07-01-11-31-35_0-quad-medium/2021-07-01-11-31-35_0-quad-medium.bag
+medium_cam0 {'lidar': 1910, 'imu': 38158, 'camera': 5730}
+medium_cam3 {'lidar': 1910, 'imu': 38158, 'camera': 5730}
+Reading /home/hyh/livo_kiss_btc/dataset/Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag
+hilti {'lidar': 1094, 'imu': 43656, 'camera': 4376}

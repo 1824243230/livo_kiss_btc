@@ -5,10 +5,16 @@
   <!-- Zero disables rate filtering. Use the recorded timestamps in both modes. -->
   <arg name="mapping_img_rate_hz" default="0" doc="Use every cam0 image at its recorded timestamp." />
   <arg name="enhanced" default="false" doc="Enable the experimental exp18 degeneracy profile for mapping." />
+  <arg name="robust_livo" default="false" doc="Enable corridor recovery for joint LIVO mapping. Ignored with lio_only:=true." />
   <arg name="super_lio" default="false" doc="Use the exp18 Super-LIO refinements on top of degeneracy protection." />
-  <arg name="frontend_profile_file" default="$(eval find('sa_livo') + '/config/hilti_exp18_degeneracy.yaml' if arg('enhanced') or arg('super_lio') else '')" />
-  <arg name="lio_only" default="$(eval arg('frontend_profile_file') == '')" doc="Set true explicitly to combine the exp18 LIO parameters with a frontend profile." />
-  <arg name="refinement_profile_file" default="$(eval find('sa_livo') + '/config/hilti_exp18_super_' + ('lio' if arg('lio_only') else 'livo') + '.yaml' if arg('super_lio') else '')" />
+  <!-- Resolve the requested mode before adding any recovery-specific defaults. -->
+  <arg name="lio_only" if="$(arg robust_livo)" default="false" />
+  <arg name="frontend_profile_file" default="$(eval find('sa_livo') + '/config/hilti_exp18_degeneracy.yaml' if arg('enhanced') or arg('super_lio') or (arg('robust_livo') and not arg('lio_only')) else '')" />
+  <arg name="lio_only" unless="$(arg robust_livo)" default="$(eval arg('frontend_profile_file') == '')" doc="Set true explicitly to combine the exp18 LIO parameters with a frontend profile." />
+  <arg name="refinement_profile_file" if="$(eval arg('robust_livo') and not arg('lio_only'))"
+       default="$(find sa_livo)/config/hilti_exp18_robust_livo.yaml" />
+  <arg name="refinement_profile_file" unless="$(eval arg('robust_livo') and not arg('lio_only'))"
+       default="$(eval find('sa_livo') + '/config/hilti_exp18_super_' + ('lio' if arg('lio_only') else 'livo') + '.yaml' if arg('super_lio') else '')" />
   <arg name="record_observations" default="false" />
   <arg name="motion_query" default="true" />
   <arg name="localization_params" default="$(find sa_livo)/config/hilti_exp18_localization.yaml" />

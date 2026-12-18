@@ -1,0 +1,18 @@
+LIVO init=30 input_sha256=204d63724fcbe78e61fa4b081904f82d1ba531a8ad17faa66dc046379f39ec07
+Baseline blocked slices [1649856240643735032, 1649856242568616532] ns, GT samples=19
+Slow interval [49, 61) s from first slice [1649856276769532940, 1649856288769532940) ns, GT samples=120
+Baseline pauses >=200 ms=5, with motion GT=4, relative samples=26
+/home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/hilti/recommended
+  RMSE all=7.1481 cm / 1.4216 deg  first100=17.1403 cm / 3.4601 deg  last666=3.8281 cm / 0.7257 deg
+  frontend P95/P99=10.617/14.455 ms  peak=1.573 m/s  max/end pause=1.950/0.000 s  no GT tail=22.694 s
+  full  admitted=3554/4154 median_supports=46 gate0<0.05=650 blocked=600 insufficient_support=337 degenerate_guard=159 no_support=88 unobserved_direction=11 bootstrap=4 high_variance=1 q=0 (334) q>=0.05 (3431)
+  pauses  relative=3.0187 cm / 0.4410 deg  admitted=0/186 median_supports=4 gate0<0.05=144 blocked=186 degenerate_guard=149 no_support=28 insufficient_support=7 unobserved_direction=2 q=0 (100) q>=0.05 (23)
+  slow  RMSE=1.9668 cm / 0.5298 deg  relative=0.3995 cm / 0.0943 deg  admitted=480/480 median_supports=350 gate0<0.05=0 blocked=0 q=0 (0) q>=0.05 (480)
+  weak  RMSE=6.6311 cm / 0.7450 deg  relative=3.5552 cm / 0.5100 deg  admitted=0/77 median_supports=1 gate0<0.05=54 blocked=77 degenerate_guard=50 no_support=25 insufficient_support=2 q=0 (49) q>=0.05 (6)
+/home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/hilti/robust
+  RMSE all=7.3803 cm / 1.5377 deg  first100=17.8705 cm / 3.4838 deg  last666=3.8335 cm / 0.9472 deg
+  frontend P95/P99=11.280/15.647 ms  peak=1.613 m/s  max/end pause=1.700/0.000 s  no GT tail=22.694 s
+  full  admitted=3638/4154 median_supports=46 gate0<0.05=688 blocked=516 insufficient_support=358 degenerate_guard=87 no_support=61 bootstrap=4 unobserved_direction=4 high_variance=1 persistent_weakness=1 q=0 (246) q>=0.05 (3588) SA-RECOVERY=4
+  pauses  relative=2.4097 cm / 0.2659 deg  admitted=86/186 median_supports=9 gate0<0.05=103 blocked=100 degenerate_guard=63 insufficient_support=35 no_support=1 persistent_weakness=1 q=0 (30) q>=0.05 (116) SA-RECOVERY=2
+  slow  RMSE=3.0360 cm / 0.5571 deg  relative=0.3293 cm / 0.1038 deg  admitted=480/480 median_supports=361 gate0<0.05=0 blocked=0 q=0 (0) q>=0.05 (480) SA-RECOVERY=0
+  weak  RMSE=6.5588 cm / 0.8701 deg  relative=2.8578 cm / 0.2984 deg  admitted=50/77 median_supports=18 gate0<0.05=30 blocked=27 insufficient_support=18 degenerate_guard=8 no_support=1 q=0 (2) q>=0.05 (68) SA-RECOVERY=1

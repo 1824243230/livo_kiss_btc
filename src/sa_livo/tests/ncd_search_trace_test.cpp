@@ -1,6 +1,6 @@
 #include "localization_fixture.h"
 #include "ncd_search_trace.h"
-#include "../src/residual_feature_cache.h"
+#include "residual_feature_cache.h"
 
 using namespace sa_localization;
 namespace {

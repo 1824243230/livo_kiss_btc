@@ -87,7 +87,7 @@ def run_worker(out,plan,label,bindings):
     with (folder/'worker.log').open('w') as log:
         subprocess.run([str(worker),str(path),str(raw)],stdout=log,stderr=subprocess.STDOUT,check=True)
     rows=yaml.safe_load(raw.read_text())
-    receipt['worker_source']=c.sha(study.PACKAGE/'tools/ncd_motion_match.cpp')
+    receipt['worker_source']=c.sha(study.PACKAGE/'tools/ncd/ncd_motion_match.cpp')
     receipt['threads']=plan['parameters']['threads']
     if [r['offset_s'] for r in rows]!=[q['offset_s'] for q in plan['queries']]:
         raise ValueError('worker did not return all planned offsets')

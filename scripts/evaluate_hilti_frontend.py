@@ -45,7 +45,8 @@ def anchors(truth, reference):
     return c.Trajectory(times, truth.poses[mask])
 
 
-def audit(directory, track):
+def audit(directory, track, *, on_observation=None):
+    """Check a full run, optionally collecting diagnostics from the same rows."""
     params = yaml.safe_load((directory / 'params.yaml').read_text())
     log = (directory / 'launch.log').read_text(errors='replace')
     if (params['/laserMapping/common/img_rate_hz'] != 0 or not params['/laserMapping/common/img_en']
@@ -82,6 +83,8 @@ def audit(directory, track):
             latency.append(float(q['frontend_ms']))
             headers.append(int(row['header_ns']))
             digest.update((','.join(row[k] for k in INPUT_FIELDS) + '\n').encode())
+            if on_observation is not None:
+                on_observation(row)
     last_observed = headers[-1]
     with (directory / 'rejected_observations.csv').open() as rejected:
         headers.extend(int(r['header_ns']) for r in csv.DictReader(rejected))
@@ -98,14 +101,22 @@ def audit(directory, track):
             longest_pause / c.NS, (track.times[-1] - last_insert) / c.NS)
 
 
-def score(track, gt):
+def aligned_errors(track, gt):
+    """Return per-anchor position (m) and angle (deg) errors after one global fit."""
     if (track.times[0] > gt.times[0] or track.times[-1] < gt.times[-1]
             or np.any(np.diff(track.times) > c.MAX_GAP)):
         raise ValueError('incomplete trajectory or pose gap above 200 ms')
     poses = np.array([track.at(t) for t in gt.times])
     alignment = c.fit_rigid(poses[:, :3, 3], gt.poses[:, :3, 3])
-    errors = np.array([c.errors(ref, alignment @ pose) for ref, pose in zip(gt.poses, poses)])
+    return np.array([c.errors(ref, alignment @ pose) for ref, pose in zip(gt.poses, poses)])
+
+
+def rmse(errors):
     return np.sqrt(np.mean(errors ** 2, axis=0))
+
+
+def score(track, gt):
+    return rmse(aligned_errors(track, gt))
 
 
 def main():

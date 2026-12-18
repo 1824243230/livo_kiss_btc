@@ -1,0 +1,89 @@
+{
+  "path": "dataset/2021-07-01-11-31-35_0-quad-medium/2021-07-01-11-31-35_0-quad-medium.bag",
+  "bytes": 10206636663,
+  "duration_s": 190.9986436367035,
+  "all_topics": {
+    "/alphasense_driver_ros/cam0/compressed": {
+      "type": "sensor_msgs/CompressedImage",
+      "count": 5730
+    },
+    "/alphasense_driver_ros/cam1/compressed": {
+      "type": "sensor_msgs/CompressedImage",
+      "count": 5730
+    },
+    "/alphasense_driver_ros/cam3/compressed": {
+      "type": "sensor_msgs/CompressedImage",
+      "count": 5730
+    },
+    "/alphasense_driver_ros/cam4/compressed": {
+      "type": "sensor_msgs/CompressedImage",
+      "count": 5730
+    },
+    "/alphasense_driver_ros/imu": {
+      "type": "sensor_msgs/Imu",
+      "count": 38158
+    },
+    "/os_cloud_node/imu": {
+      "type": "sensor_msgs/Imu",
+      "count": 19097
+    },
+    "/os_cloud_node/points": {
+      "type": "sensor_msgs/PointCloud2",
+      "count": 1910
+    },
+    "/os_node/imu_packets": {
+      "type": "ouster_ros/PacketMsg",
+      "count": 19098
+    },
+    "/os_node/lidar_packets": {
+      "type": "ouster_ros/PacketMsg",
+      "count": 122246
+    }
+  },
+  "topics": {
+    "lidar": "/os_cloud_node/points",
+    "imu": "/alphasense_driver_ros/imu",
+    "camera": "/alphasense_driver_ros/cam0/compressed"
+  },
+  "streams": {
+    "lidar": {
+      "count": 1910,
+      "first_ns": 1625135499888799488,
+      "last_ns": 1625135690778301696,
+      "stamp_hash": 10687172981289127933,
+      "mean_hz": 10.000549940770895
+    },
+    "imu": {
+      "count": 38158,
+      "first_ns": 1625135499987270602,
+      "last_ns": 1625135690986859247,
+      "stamp_hash": 10521577925975403651,
+      "mean_hz": 199.77529936423178
+    },
+    "camera": {
+      "count": 5730,
+      "first_ns": 1625135499978210002,
+      "last_ns": 1625135690935189447,
+      "stamp_hash": 2605191289105164324,
+      "mean_hz": 30.00152189593093
+    }
+  },
+  "camera_tail_ns": [
+    1625135690435209959,
+    1625135690468541659,
+    1625135690501873259,
+    1625135690535204959,
+    1625135690568536559,
+    1625135690601868159,
+    1625135690635199759,
+    1625135690668531459,
+    1625135690701863059,
+    1625135690735194659,
+    1625135690768526259,
+    1625135690801857859,
+    1625135690835189459,
+    1625135690868526247,
+    1625135690901857847,
+    1625135690935189447
+  ]
+}

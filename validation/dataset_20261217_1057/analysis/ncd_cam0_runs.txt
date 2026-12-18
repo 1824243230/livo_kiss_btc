@@ -1,0 +1,30 @@
+2026-12-17T10:59:29,161297737+08:00 easy cam0 native
+[INFO] [1797476470.070800630]: [ DIRECT BAG ] finished: imu=39763 lidar=1991 img=5971
+5964 /home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/easy_cam0/native/raw_trajectory.tum
+poses=5961 overlap=1625132069.169..1625132267.826 unmatched=3
+APE trans: rmse=0.0702 mean=0.0604 median=0.0557 max=0.2058 (m)
+2026-12-17T11:01:13,530799919+08:00 easy cam0 directional
+[INFO] [1797476544.586591625]: [ DIRECT BAG ] finished: imu=39763 lidar=1991 img=5971
+5964 /home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/easy_cam0/directional/raw_trajectory.tum
+poses=5961 overlap=1625132069.169..1625132267.826 unmatched=3
+APE trans: rmse=0.0678 mean=0.0592 median=0.0557 max=0.1646 (m)
+2026-12-17T11:02:27,181679214+08:00 easy cam0 robust
+[INFO] [1797476611.992409691]: [ DIRECT BAG ] finished: imu=39763 lidar=1991 img=5971
+5964 /home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/easy_cam0/robust/raw_trajectory.tum
+poses=5961 overlap=1625132069.169..1625132267.826 unmatched=3
+APE trans: rmse=0.0678 mean=0.0593 median=0.0557 max=0.1656 (m)
+2026-12-17T11:03:34,464581045+08:00 medium cam0 native
+[INFO] [1797476691.527465370]: [ DIRECT BAG ] finished: imu=38158 lidar=1910 img=5730
+5722 /home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/medium_cam0/native/raw_trajectory.tum
+poses=5718 overlap=1625135500.212..1625135690.769 unmatched=4
+APE trans: rmse=0.0585 mean=0.0496 median=0.0409 max=0.2026 (m)
+2026-12-17T11:04:54,163676724+08:00 medium cam0 directional
+[INFO] [1797476751.691187408]: [ DIRECT BAG ] finished: imu=38158 lidar=1910 img=5730
+5722 /home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/medium_cam0/directional/raw_trajectory.tum
+poses=5718 overlap=1625135500.212..1625135690.769 unmatched=4
+APE trans: rmse=0.0563 mean=0.0478 median=0.0406 max=0.1569 (m)
+2026-12-17T11:05:54,281887249+08:00 medium cam0 robust
+[INFO] [1797476807.503273289]: [ DIRECT BAG ] finished: imu=38158 lidar=1910 img=5730
+5722 /home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/medium_cam0/robust/raw_trajectory.tum
+poses=5718 overlap=1625135500.212..1625135690.769 unmatched=4
+APE trans: rmse=0.0562 mean=0.0477 median=0.0404 max=0.1583 (m)

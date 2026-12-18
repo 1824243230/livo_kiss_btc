@@ -9,8 +9,8 @@ params=next(shlex.split(l.split(' = ',1)[1]) for l in (build/'flags.make').read_
 out=r.new_run(work/sys.argv[1])
 r.save(out/'profile.json',dict(variant='C5'))
 exe=out/'inspect'
-subprocess.run(['/usr/bin/g++-9','-O3','-DNDEBUG','-std=c++17',*params,'-I'+str(root/'src/sa_livo/src'),str(work/'inspect.cpp'),'-L'+str(root/'devel/lib'), '-loffline_mapping_core','-lopencv_core','-lopencv_imgproc','-lopencv_video','-o',str(exe)],check=True)
-files=[exe,work/'inspect.cpp',root/'src/sa_livo/src/offline_association.cpp',root/'devel/lib/liboffline_mapping_core.so']
+subprocess.run(['/usr/bin/g++-9','-O3','-DNDEBUG','-std=c++17',*params,'-I'+str(root/'src/sa_livo/src/offline'),str(work/'inspect.cpp'),'-L'+str(root/'devel/lib'), '-loffline_mapping_core','-lopencv_core','-lopencv_imgproc','-lopencv_video','-o',str(exe)],check=True)
+files=[exe,work/'inspect.cpp',root/'src/sa_livo/src/offline/offline_association.cpp',root/'devel/lib/liboffline_mapping_core.so']
 r.save(out/'manifest.json',{str(f):r.digest(f) for f in files})
 cmd=r.isolated(out)+[exe,r.MANIFEST,out/'profile.json',out]
 assert r.invoke(out/'inspect.log',cmd)==0
