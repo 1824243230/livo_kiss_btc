@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SA-LIVO ｜ 数据集验证</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.65 system-ui,"Noto Sans CJK SC",sans-serif;color:#193147;background:#f1f5f7;margin:0}
+main{max-width:1260px;margin:auto;padding:27px 32px}h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:-.6px;font-weight:700}
+h2{font-size:18px}header,nav,.row,footer,.key{display:flex;align-items:center;justify-content:space-between;gap:13px;flex-wrap:wrap}
+header small{letter-spacing:1.8px;color:#0e746b;font-weight:700}a{color:#0b675e;font-weight:600;text-decoration:none}
+.muted,footer,small{color:#516678;font-size:13px}nav{justify-content:flex-start;margin:22px 0 14px;gap:8px}
+button{background:white;color:#334f67;cursor:pointer;font:inherit;padding:8px 15px;border:1px solid #d2dfe4;border-radius:6px}
+button.active{background:#193951;color:white;border-color:#193951}button:hover{border-color:#227d80}
+section{background:white;padding:20px 24px;margin:13px 0;border-radius:10px;border:1px solid #dbe5e9}
+.table{overflow:auto}table{width:100%;font-size:14px;white-space:nowrap;border-collapse:collapse;font-variant-numeric:tabular-nums;margin:10px 0}
+th,td{padding:9px 12px;text-align:right;border-bottom:1px solid #e5ecf1}th{font-size:13px;color:#516678;background:#f7fafb}
+td:first-child,th:first-child{text-align:left}td:first-child{font-weight:650}td.active{font-weight:700}
+b{font-variant-numeric:tabular-nums}.panel{display:grid;grid-template-columns:42% 1fr;gap:24px;margin-top:15px}
+svg{width:100%;height:auto;display:block;overflow:visible}svg text{font-family:inherit;fill:#455f71;font-size:12px}
+.key{font-size:13px;justify-content:flex-start;gap:20px}input{accent-color:#087b6b;cursor:pointer}label{cursor:pointer}
+#slider{flex:1;min-width:150px}#readout{font-size:14px;min-height:24px}#caption{border-left:3px solid #0c8275;padding:4px 12px;line-height:1.8;background:#f4faf8}
+footer{justify-content:flex-start;gap:18px}#charts{margin-top:16px}#time{min-width:72px}
+@media(max-width:830px){main{padding:12px}.panel{grid-template-columns:1fr}section{padding:14px}h1{font-size:24px}.panel>div:first-child{max-width:500px;margin:auto;width:100%}#readout{font-size:13px}}
+</style></head>
+<body><main>
+<header><div><small>SA-LIVO　/　2026.12.17</small><h1>多数据集前端验证</h1></div><div class="muted">原始频率回放　·　回环关闭　·　SE(3) 刚体对齐</div></header>
+<nav id="groups"></nav>
+<section><div class="row"><h2 id="title"></h2><p class="muted" id="coverage"></p></div>
+<div id="table" class="table"></div><p id="caption"></p></section>
+<section><div class="row"><h2>轨迹与瞬时误差</h2><div class="key" id="legend"></div></div>
+<p class="muted">拖动时间滑块或点选误差曲线查看同一时刻的各组结果。真值相隔超过 0.2 秒时曲线断开。</p>
+<div id="charts" class="panel"><div><b>水平轨迹 · 米</b><div id="path"></div></div>
+<div><b>位置误差 · 厘米</b><div id="pos"></div><b>姿态误差 · 度</b><div id="rot"></div></div></div>
+<div class="row"><b id="time"></b><input id="slider" type="range" min="0" step="1" value="0" aria-label="真值序号"><button id="peak">增强版位置误差峰值</button></div>
+<div class="key" id="readout"></div></section>
+<section><h2>运行统计与漂移</h2><div class="table" id="stats"></div><div class="muted" id="note"></div></section>
+<footer><a href="README.md">完整说明</a><a href="analysis/summary.csv">汇总 CSV</a><a id="png">当前组静态图</a><a id="raw">当前组原始日志</a><a id="details">逐帧数据</a></footer>
+</main>
+<script>
+const all=__EXPERIMENTS__;
+const names={hilti:"Hilti exp18",easy_cam0:"Quad-Easy · cam0",medium_cam0:"Quad-Medium · cam0",easy_cam3:"Quad-Easy · cam3",medium_cam3:"Quad-Medium · cam3"};
+const labels={recommended:"原推荐",native:"NCD 原生",directional:"方向融合",robust:"退化增强",gt:"真值"};
+const colors={recommended:"#3268b5",native:"#3268b5",directional:"#b36b0b",robust:"#008171",gt:"#3b4857"};
+const el=id=>document.getElementById(id),fmt=(n,k=3)=>Number(n).toFixed(k);
+let group,ms,ref,keys,visible,charts=[],peak=0;
+function tag(k){return '<span style="color:'+colors[k]+'">'+labels[k]+'</span>'}
+function table(titles,rows){return '<table><thead><tr>'+titles.map(k=>'<th>'+k+'</th>').join('')+'</tr></thead><tbody>'+rows.map(a=>'<tr>'+a.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+'</tbody></table>'}
+function change(g){
+ group=g;ms=all[g].modes;ref=all[g].reference;keys=Object.keys(ms);visible=new Set([...keys,'gt']);
+ const hs=g==='hilti',base=hs?'recommended':'directional',a=ms[base].m,b=ms.robust.m;
+ el("groups").innerHTML=Object.keys(all).map(n=>'<button data-group="'+n+'" class="'+(n===g?'active':'')+'">'+names[n]+'</button>').join('');
+ el('title').textContent=names[g]+'　全程误差';
+ el('coverage').textContent=b.gt_used+' / '+b.gt_total+' 个真值位姿　·　'+b.poses+' 个估计位姿　·　'+b.camera_count+' 张输入图像';
+ el('table').innerHTML=table(['配置','位置 RMSE (cm)','姿态 RMSE (°)','位置 P95 (cm)','1 秒相对位置 RMSE (cm)','1 秒相对姿态 RMSE (°)'],
+ keys.map(k=>{const m=ms[k].m;return [tag(k),fmt(m.rmse_pos_cm),fmt(m.rmse_rot_deg),fmt(m.p95_pos_cm),fmt(m.rpe1s_rmse_pos_cm),fmt(m.rpe1s_rmse_rot_deg)]}));
+ const delta=(n,v)=>(n>=v?'+':'−')+fmt(Math.abs(100*(n/v-1)),2)+'%';
+ el('caption').textContent='退化增强相对'+labels[base]+'，全程位置 RMSE 变化 '+delta(b.rmse_pos_cm,a.rmse_pos_cm)+'，姿态 RMSE 变化 '+delta(b.rmse_rot_deg,a.rmse_rot_deg)+'。'+(hs?'原推荐的 4 段入图停顿期间，相对位置 RMSE 从 3.019 降至 2.410 cm。末尾 22.694 秒缺少真值。':'本次跨扫描恢复直接放行 '+b.explicit_recoveries+' 个切片。不同相机采用各自的外参、时差及 IMU 噪声配置。');
+ el('stats').innerHTML=table(['配置','入图切片','视觉质量为零','最长未入图 (s)','前端 P50 (ms)','前端 P99 (ms)',...(hs?[]:['次圈位置 RMSE (cm)','次圈姿态 RMSE (°)'])],
+ keys.map(k=>{const m=ms[k].m;return [tag(k),m.admitted,m.q_zero,fmt(m.longest_pause_s),fmt(m.frontend_p50_ms),fmt(m.frontend_p99_ms),...(hs?[]:[fmt(m.lap2_rmse_pos_cm),fmt(m.lap2_rmse_rot_deg)])]}));
+ el('note').textContent='同组各配置共用传感器输入和评估时刻。1 秒相对误差取间隔为 1 ± 0.05 秒的实测真值对，共 '+b.rpe_pairs+' 对。'+(hs?'该序列也用于参数选择。':'次圈误差只用第一圈估计刚体变换。')+'单次前端计时不含完整 ROS 链路。';
+ el('legend').innerHTML=['gt',...keys].map(k=>'<label><input type="checkbox" value="'+k+'" checked>'+tag(k)+'</label>').join('');
+ el('png').href='analysis/'+g+'/comparison.png';el('raw').href='runs/'+g+'/';el('details').href='analysis/'+g+'/';
+ peak=ms.robust.values.reduce((best,v,i)=>v[2]>ms.robust.values[best][2]?i:best,0);
+ el('slider').max=ref.length-1;el('slider').value=Math.floor(ref.length/2);draw();
+}
+function plot(id,axis){
+ const path=axis===0,w=path?468:600,h=path?386:173,l=47,r=w-15,t=12,d=h-25;
+ const selected=(path?['gt',...keys]:keys).filter(k=>visible.has(k));
+ const data={};
+ for(let k of selected){
+  data[k]=ref.map(([ts,x,y],i)=>k==='gt'?[x,y]:path?ms[k].values[i].slice(0,2):[ts,ms[k].values[i][axis]]);
+ }
+ let points=Object.values(data).flat();
+ if(!points.length)points=path?ref.map(v=>v.slice(1,3)):[[0,0],[ref[ref.length-1][0],1]];
+ let xx=points.map(p=>p[0]),yy=points.map(p=>p[1]);
+ let xmin=Math.min(...xx),xmax=Math.max(...xx),ymin=Math.min(...yy),ymax=Math.max(...yy);
+ if(path){
+  const s=1.10*Math.max((xmax-xmin)/(r-l),(ymax-ymin)/(d-t),.0001);
+  const xc=(xmin+xmax)/2,yc=(ymin+ymax)/2;
+  xmin=xc-s*(r-l)/2;xmax=xc+s*(r-l)/2;ymin=yc-s*(d-t)/2;ymax=yc+s*(d-t)/2;
+ }else{ymin=0;ymax=Math.max(.01,1.04*ymax)}
+ const X=n=>l+(n-xmin)*(r-l)/(xmax-xmin),Y=n=>d-(n-ymin)*(d-t)/(ymax-ymin);
+ let svg='<svg viewBox="0 0 '+w+' '+h+'" aria-label="'+id+'">';
+ for(let i=0;i<=4;i++){
+  const x=xmin+(xmax-xmin)*i/4,y=ymin+(ymax-ymin)*i/4;
+  svg+='<path d="M'+X(x)+' '+t+'V'+d+'M'+l+' '+Y(y)+'H'+r+'" fill="none" stroke="#e3eaf0"/>';
+  svg+='<text x="'+X(x)+'" y="'+(d+17)+'" text-anchor="middle">'+fmt(x,0)+'</text>';
+  svg+='<text x="'+(l-8)+'" y="'+(Y(y)+4)+'" text-anchor="end">'+fmt(y,path?0:ymax<2?2:1)+'</text>';
+ }
+ for(let k of selected){
+  const line=data[k].map(([x,y],i)=>(i&&ref[i][0]-ref[i-1][0]<=.2?'L':'M')+fmt(X(x),2)+' '+fmt(Y(y),2)).join('');
+  svg+='<path fill="none" stroke="'+colors[k]+'" stroke-width="'+(k==='gt'?3:1.35)+'" opacity=".86" '+(k==='gt'?'stroke-dasharray="4 4"':'')+' d="'+line+'"/>';
+ }
+ if(!path) svg+='<line y1="'+t+'" y2="'+d+'" stroke="#566f80" stroke-dasharray="3 3"/>';
+ for(let k of selected)svg+='<circle r="4.5" fill="'+colors[k]+'" stroke="white" stroke-width="1.3"/>';
+ el(id).innerHTML=svg+'</svg>';
+ const graph=el(id).querySelector('svg'),dots=graph.querySelectorAll('circle'),cursor=graph.querySelector('line');
+ charts.push(i=>{selected.forEach((k,j)=>{const p=data[k][i];dots[j].setAttribute('cx',X(p[0]));dots[j].setAttribute('cy',Y(p[1]))});
+ if(cursor){let x=X(ref[i][0]);cursor.setAttribute('x1',x);cursor.setAttribute('x2',x)}});
+ if(!path){
+  graph.style.cursor='crosshair';
+  graph.onclick=e=>{
+   let p=graph.createSVGPoint();p.x=e.clientX;p.y=e.clientY;
+   const x=p.matrixTransform(graph.getScreenCTM().inverse()).x;
+   el('slider').value=ref.reduce((a,v,i)=>Math.abs(X(v[0])-x)<Math.abs(X(ref[a][0])-x)?i:a,0);
+   update();
+  }
+ }
+}
+function update(){
+ const i=+el('slider').value;
+ charts.forEach(fn=>fn(i));el('time').textContent=fmt(ref[i][0],2)+' s';
+ el('readout').innerHTML=keys.filter(k=>visible.has(k)).map(k=>tag(k)+'　'+fmt(ms[k].values[i][2])+' cm / '+fmt(ms[k].values[i][3])+'°').join('');
+}
+function draw(){charts=[];plot('path',0);plot('pos',2);plot('rot',3);update()}
+el('groups').onclick=e=>{if(e.target.dataset.group)change(e.target.dataset.group)};
+el('legend').onchange=e=>{const x=e.target;if(x.checked)visible.add(x.value);else visible.delete(x.value);draw()};
+el('slider').oninput=update;el('peak').onclick=()=>{el('slider').value=peak;update()};
+change(Object.keys(all)[0]);
+</script></body></html>

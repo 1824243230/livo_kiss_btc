@@ -644,9 +644,9 @@ def protocol(stage, base):
     # Include untracked C++ changes as this workspace may have no commit for a build.
     source=ROOT/'src/sa_livo'
     files = [source/'CMakeLists.txt']
-    for directory in ('include','src','tools','tests','launch','config'):
+    for directory in ('cmake','include','src','tools','tests','launch','config'):
         files.extend(p for p in (source/directory).rglob('*') if p.is_file() and
-                     p.suffix in ('.h','.hpp','.cpp','.launch','.yaml','.py'))
+                     p.suffix in ('.cmake','.h','.hpp','.cpp','.launch','.yaml','.py'))
     return dict(stage=stage,host=platform.node(),threads=THREADS,lock=digest(LOCK),trials=TRIALS,
                 concurrent_masters=dict(timing=3,localization=4,mapping=1),
                 base=str(base) if base else None,base_seal=digest(base/'seal.json') if base else None,

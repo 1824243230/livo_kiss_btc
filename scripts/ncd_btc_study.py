@@ -97,7 +97,7 @@ def capture(root, dest):
             path = scorer.checked(folder, receipt, 'submaps/%d.pcd' % i)
             nodes.append(dict(id=i, stamp=stamp, cloud=str(path)))
     software = [BINARY, ROOT/'devel/lib/libbtc_core.so', ROOT/'devel/lib/libloop_geometry.so',
-                ROOT/'src/btc_descriptor/src/btc.cpp', ROOT/'src/sa_livo/tools/ncd_btc_replay.cpp',
+                ROOT/'src/btc_descriptor/src/btc.cpp', ROOT/'src/sa_livo/tools/ncd/ncd_btc_replay.cpp',
                 Path(__file__).resolve()]
     bindings = {str(p): c.sha(p) for p in [config, folder/'replay.json', *software]}
     plan = {key: params[loop+key] for key in ('min_btc_score','exclusion_seconds','radius','min_overlap',

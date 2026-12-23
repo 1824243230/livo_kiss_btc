@@ -4,7 +4,7 @@
 
 将 VLP-16 原始包或带 MEI 标定的相机数据转换为 ROS 1 回放可读取的点云、IMU 和图像话题。
 
-实现依据见 [VLP-16 解码器](../../../src/sa_livo/src/decode_velodyne_bag.cpp) 和 [MEI 校正工具](../../../src/sa_livo/src/rectify_mei_bag.cpp)。
+实现依据见 [VLP-16 解码器](../../../src/sa_livo/tools/bag/decode_velodyne_bag.cpp) 和 [MEI 校正工具](../../../src/sa_livo/tools/bag/rectify_mei_bag.cpp)。
 
 ## Requirements
 

@@ -232,6 +232,97 @@ void carryAcrossGap() {
   REQUIRE(std::abs(measures.pcl_proc_cur->points.front().curvature-10.)<1e-3);
   measures.last_lio_update_time=10.25;REQUIRE(mapper->sync_packages(measures));REQUIRE(measures.lio_vio_flg==VIO);
 }
+void scanSourcesWithoutRecording() {
+  auto mapper=makeTestMapper();
+  mapper->img_en=mapper->lidar_en=1;
+  mapper->imu_en=true;
+  mapper->slam_mode_=LIVO;
+  mapper->collect_scan_ids_=true;
+  REQUIRE(!mapper->record_observations_ && !mapper->accuracy_trace_);
+  mapper->p_pre->set(false,XT32,.1,1);
+  // These header nanoseconds cannot be reconstructed from double seconds.
+  const ros::Time first(1649856240,17),second(1649856240,100000023);
+  const int64_t a=first.toNSec(),b=second.toNSec();
+  for(const auto stamp:{first,second}) {
+    pcl::PointCloud<xt32_ros::Point> raw;
+    for(double offset:{0.,.06,.09}) {
+      xt32_ros::Point point{};
+      point.x=2.;
+      point.timestamp=stamp.toSec()+offset;
+      raw.push_back(point);
+    }
+    auto message=boost::make_shared<sensor_msgs::PointCloud2>();
+    pcl::toROSMsg(raw,*message);
+    message->header.stamp=stamp;
+    mapper->standard_pcl_cbk(message);
+  }
+  auto imu=boost::make_shared<sensor_msgs::Imu>();
+  imu->header.stamp=ros::Time(1649856240,300000000);
+  mapper->imu_buffer.push_back(imu);
+  mapper->last_timestamp_imu=imu->header.stamp.toSec();
+  auto& measures=mapper->LidarMeasures;
+  auto cut=[&](double offset,const std::vector<int64_t>& ids,size_t count) {
+    mapper->img_cbk(image(first.toSec()+offset));
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==LIO);
+    REQUIRE(measures.pcl_proc_cur->size()==count);
+    REQUIRE(mapper->contributing_scans_==ids);
+    measures.last_lio_update_time=measures.measures.back().lio_time;
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==VIO);
+    REQUIRE(mapper->contributing_scans_==ids);
+  };
+  cut(.04,{a},1);
+  cut(.14,{a,b},3);
+  cut(.17,{b},1);
+}
+void interruptedLioMergeHasNoScanIdentity() {
+  for(bool record:{false,true}) {
+    auto mapper=makeTestMapper();
+    inputs(*mapper,8);
+    mapper->record_observations_=record;
+    mapper->collect_scan_ids_=true;
+    mapper->scan_recovery_min_gate_=.15;
+    for(double stamp:mapper->lid_header_time_buffer)
+      mapper->scan_source_ns_[stamp]=ros::Time(stamp).toNSec();
+    mapper->imu_buffer.pop_back(); // IMU coverage ends at 10.10, before the merged scan ends.
+    mapper->last_timestamp_imu=mapper->imu_buffer.back()->header.stamp.toSec();
+    auto& measures=mapper->LidarMeasures;
+    mapper->img_cbk(image(10.05));
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==LIO);
+    measures.last_lio_update_time=measures.measures.back().lio_time;
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==VIO);
+    REQUIRE(mapper->contributing_scans_==std::vector<int64_t>{10000000000LL});
+    mapper->recovery_scans_.push_back({10050000000LL,10000000000LL,mapper->event_revision_});
+
+    // The camera queue is empty. Merge the old tail with the next scan,
+    // then wait for IMU coverage without ever reaching LIO map admission.
+    REQUIRE(!mapper->sync_packages(measures));
+    REQUIRE(mapper->lio_only_event_ && mapper->combined_tail_);
+    REQUIRE(mapper->recovery_scans_.empty());
+    mapper->img_cbk(image(10.095));
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==LIO);
+    REQUIRE(!mapper->lio_only_event_ && measures.pcl_proc_cur->size()==1);
+    REQUIRE(measures.pcl_proc_cur->front().intensity==1); // Only the 10.00 scan's tail.
+    measures.last_lio_update_time=measures.measures.back().lio_time;
+    REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==VIO);
+    const auto& ids=mapper->contributing_scans_;
+    REQUIRE(ids.empty() || ids.front()==0);
+
+    // A later cut mixes the unidentified tail and the next real scan.
+    // Only the following cut has an unambiguous physical source again.
+    auto imu=boost::make_shared<sensor_msgs::Imu>();
+    imu->header.stamp.fromSec(10.4);
+    mapper->imu_buffer.push_back(imu);
+    mapper->last_timestamp_imu=imu->header.stamp.toSec();
+    for(double stamp:{10.25,10.295}) {
+      mapper->img_cbk(image(stamp));
+      REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==LIO);
+      measures.last_lio_update_time=measures.measures.back().lio_time;
+      REQUIRE(mapper->sync_packages(measures) && measures.lio_vio_flg==VIO);
+      if(stamp==10.25) REQUIRE(ids.empty() || ids.front()==0);
+      else REQUIRE(ids==std::vector<int64_t>{10200000000LL});
+    }
+  }
+}
 void queueLimit() {
   ros::NodeHandle params("~");params.setParam("common/max_lidar_buffer",3);
   auto mapper=makeTestMapper();mapper->lidar_en=1;
@@ -506,6 +597,8 @@ int main(int argc,char** argv) {
     {"CameraBeforeFirstScan",cameraBeforeFirstScan},{"ReserveOnlyConsumedScans",futureReserve},{"CameraGapUsesBoundedLioEvents",cameraGap},
     {"OrganizedScanAcrossCameras",organizedScanAcrossCameras},{"DeskewUsesSampleInterval",deskewUsesSampleInterval},
     {"CarrySurvivesLivoLioTransitions",carryAcrossGap},{"MappingQueueHasFiniteLimit",queueLimit},
+    {"ScanSourcesWithoutRecording",scanSourcesWithoutRecording},
+    {"InterruptedLioMergeHasNoScanIdentity",interruptedLioMergeHasNoScanIdentity},
     {"ImuQueueHasFiniteLimit",imuLimit},{"SparseVoxelExtentPreservesResolution",sparseVoxelExtent},
     {"NoSupportKeepsImuTurn",NoSupportKeepsImuTurn},{"SplitScanBootstrap",SplitScanBootstrap},
     {"QualityAdmissionAndContinuity",QualityAdmissionAndContinuity},

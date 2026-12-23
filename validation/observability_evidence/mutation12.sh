@@ -2,7 +2,7 @@
 set -eu
 d=validation/observability_evidence
 src=src/sa_livo
-sed 's/U.transpose()\*L.transpose()\*rhs/U.transpose()*rhs/' "$src/src/saif.cpp" > "$d/broken-saif.cpp"
+sed 's/U.transpose()\*L.transpose()\*rhs/U.transpose()*rhs/' "$src/src/frontend/saif.cpp" > "$d/broken-saif.cpp"
 {
   echo '#include "saif.h"'
   echo '#include <iostream>'

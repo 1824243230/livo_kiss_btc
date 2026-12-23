@@ -44,6 +44,7 @@ CMakeUserPresets.json
 /log/
 /logs/
 /src/sa_livo/Log/
+/outputs/
 *.log
 
 # Sensor recordings and generated point clouds
@@ -71,8 +72,7 @@ venv/
 .DS_Store
 Thumbs.db
 
-# NCD helper scripts are tracked separately from the dataset
+# Local data. Keep the compatibility link to the NCD commands.
 /dataset/*
-!/dataset/ncd/
 /data/*
-!/data/ncd/
+!/data/ncd

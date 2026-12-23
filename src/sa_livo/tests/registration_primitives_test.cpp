@@ -1,5 +1,5 @@
 #include "localization_fixture.h"
-#include "../src/gicp_target_search.h"
+#include "gicp_target_search.h"
 #include "sparse_voxel_filter.h"
 #include <btc.h>
 #include <kiss_matcher/FasterPFH.hpp>

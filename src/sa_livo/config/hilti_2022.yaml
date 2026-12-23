@@ -25,6 +25,7 @@ time_offset:
   exposure_time_init: 0.0
 
 preprocess:
+  closest_to_center_en: false
   point_filter_num: 1
   filter_size_surf: 0.2          # paper: 0.2 m downsample leaf for HILTI'22
   lidar_type: 5                  # XT32 (Hesai PandarXT-32)
@@ -52,6 +53,9 @@ imu:
   b_gyr_cov: 0.0001
 
 lio:
+  ordered_neighbors_en: false
+  neighbor_radius_ratio: 0.25
+  selective_reassoc_en: false
   max_iterations: 5
   dept_err: 0.02
   beam_err: 0.05
@@ -74,6 +78,7 @@ lio:
 saif:
   sigma_min: 1.0
   # Reset experiment switches when reusing a ROS master between exp18 runs.
+  scan_recovery_min_gate: 0.0
   force_lio_only_en: false
   sigma_min_adaptive_en: false
   sigma_min_lambda_max_scale: 0.0
@@ -89,6 +94,9 @@ saif:
   baseline_lio_association_en: true
 
 sa_vio:
+  reference_age_s: 0.0
+  adaptive_noise_en: false
+  adaptive_noise_min_sigma: 1.0
   window_size: 5
   patch_spacing: 8
   max_obs_per_frame: 100

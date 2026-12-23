@@ -1,6 +1,6 @@
 schema: spec-driven
 context: |
   SA-LIVO 是 ROS 1 Noetic 的 catkin 工作区，使用根目录的 ./build.sh 构建。
-  《方案.md》分别验证回环检测和固定地图重定位。回放 Quad-Easy 的两圈轨迹验证回环检测，
+  《docs/experiments/ncd-protocol.md》分别验证回环检测和固定地图重定位。回放 Quad-Easy 的两圈轨迹验证回环检测，
   再使用 Quad-Easy 导出的固定地图和独立采集的 Quad-Medium 序列验证无初始位姿的重定位。
   两项实验分别判定，复跑使用新的运行目录，并记录输入数据和配置的 SHA-256。

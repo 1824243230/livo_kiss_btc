@@ -1,0 +1,7 @@
+# Camera-assisted mapping retains the centroid for each scan voxel.
+preprocess:
+  closest_to_center_en: false
+lio:
+  ordered_neighbors_en: true
+  neighbor_radius_ratio: 0.25
+  selective_reassoc_en: false
