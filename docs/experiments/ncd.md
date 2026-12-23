@@ -7,7 +7,7 @@
 将两份 ROS bag 分别放入 `dataset/2021-07-01-10-37-38-quad-easy/` 和 `dataset/2021-07-01-11-31-35_0-quad-medium/`，文件名为所在目录名加 `.bag`。使用[直接回放脚本](../../scripts/ncd/run_ncd_direct.sh)开启回环并导出地图。建图输出目录 `$run_dir/easy` 须为新目录。重复运行时请更换 `run_dir`。
 
 ```bash
-run_dir="$PWD/src/sa_livo/Log/btc_run"
+run_dir="$PWD/src/yh_livo/Log/btc_run"
 bash scripts/ncd/run_ncd_direct.sh easy --camera cam0 --loop --output "$run_dir/easy"
 map="$run_dir/easy/optimized_map.pcd"
 ```
@@ -32,12 +32,12 @@ Quad 离线建图在回环优化完成后读取同一包的 `/os_cloud_node/imu`
 
 ```bash
 medium=2021-07-01-11-31-35_0-quad-medium
-roslaunch sa_livo ncd.launch camera:=cam0 map_path:="$map" btc_index_path:="$map.btc" \
+roslaunch yh_livo ncd.launch camera:=cam0 map_path:="$map" btc_index_path:="$map.btc" \
   direct_bag_path:="$PWD/dataset/$medium/$medium.bag" output_dir:="$run_dir/medium" \
   save_relocalization_queries:=true
 ```
 
-[启动文件](../../src/sa_livo/launch/ncd.launch)默认自动发现相邻的 `.btc` 文件。选用 `gravity_search` 或 `map_index_path` 时，自动模式保留所选搜索方式。旧地图缺少索引时沿用原有地图搜索。加载时会校验索引内容和对应的 PCD。显式指定 BTC 路径时，若索引缺失、损坏、与地图不符或与其他搜索配置冲突，节点会报错。
+[启动文件](../../src/yh_livo/launch/ncd.launch)默认自动发现相邻的 `.btc` 文件。选用 `gravity_search` 或 `map_index_path` 时，自动模式保留所选搜索方式。旧地图缺少索引时沿用原有地图搜索。加载时会校验索引内容和对应的 PCD。显式指定 BTC 路径时，若索引缺失、损坏、与地图不符或与其他搜索配置冲突，节点会报错。
 
 `btc_top_k` 默认取 5。KISS-Matcher 估计当前雷达到候选子图的变换，结合子图的优化位姿转换到地图系。small_gicp 先用候选子图精配准，再用两次新扫描在固定地图上复核。开启查询记录后，输出目录的 `verification.jsonl` 保存候选子图编号、BTC 得分、配准和复核结果。
 

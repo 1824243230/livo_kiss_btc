@@ -4,7 +4,7 @@
 
 在已加载的先验地图中从静止观测恢复机体位姿，持续判断跟踪质量，并向 ROS 使用者报告位姿是否有效。
 
-实现与场景依据见 [定位启动文件](../../../src/sa_livo/launch/localization.launch)、[定位状态机](../../../src/sa_livo/src/localization/localization_manager.cpp)、[全局配准](../../../src/sa_livo/src/localization/kiss_relocalizer.cpp)、[恢复位姿变换](../../../src/sa_livo/include/localization_state.h)、[ROS 接口实现](../../../src/sa_livo/src/mapper/LIVMapperLocalization.cpp)、[位姿发布检查](../../../src/sa_livo/src/mapper/LIVMapper.cpp)、[生命周期测试](../../../src/sa_livo/tests/relocalization_lifecycle_test.cpp) 和 [运行时测试](../../../src/sa_livo/tests/localization_runtime_test.cpp)。
+实现与场景依据见 [定位启动文件](../../../src/yh_livo/launch/localization.launch)、[定位状态机](../../../src/yh_livo/src/localization/localization_manager.cpp)、[全局配准](../../../src/yh_livo/src/localization/kiss_relocalizer.cpp)、[恢复位姿变换](../../../src/yh_livo/include/localization_state.h)、[ROS 接口实现](../../../src/yh_livo/src/mapper/LIVMapperLocalization.cpp)、[位姿发布检查](../../../src/yh_livo/src/mapper/LIVMapper.cpp)、[生命周期测试](../../../src/yh_livo/tests/relocalization_lifecycle_test.cpp) 和 [运行时测试](../../../src/yh_livo/tests/localization_runtime_test.cpp)。
 
 ## Requirements
 
@@ -54,7 +54,7 @@
 
 ### Requirement: 状态、处理进度与手动重定位
 
-节点 SHALL 锁存发布 `/localization/status` 和 `/localization/progress`，并提供 `/localization/relocalize`（`std_srvs/Trigger`）。消息字段见 [LocalizationStatus.msg](../../../src/sa_livo/msg/LocalizationStatus.msg) 和 [LocalizationProgress.msg](../../../src/sa_livo/msg/LocalizationProgress.msg)。
+节点 SHALL 锁存发布 `/localization/status` 和 `/localization/progress`，并提供 `/localization/relocalize`（`std_srvs/Trigger`）。消息字段见 [LocalizationStatus.msg](../../../src/yh_livo/msg/LocalizationStatus.msg) 和 [LocalizationProgress.msg](../../../src/yh_livo/msg/LocalizationProgress.msg)。
 
 #### Scenario: 区分报告时间和已处理时间
 - **WHEN** 状态机报告定位进度

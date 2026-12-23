@@ -11,7 +11,7 @@ import time
 
 WORKSPACE = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(WORKSPACE / "scripts"))
-sys.path.insert(0, str(WORKSPACE / "src/sa_livo/tests"))
+sys.path.insert(0, str(WORKSPACE / "src/yh_livo/tests"))
 
 
 def main():
@@ -41,14 +41,14 @@ def main():
         output = args.output.resolve()
         common.new_dir(output)
     else:
-        parent = WORKSPACE / "src/sa_livo/Log/ncd_localization"
+        parent = WORKSPACE / "src/yh_livo/Log/ncd_localization"
         parent.mkdir(parents=True, exist_ok=True)
         output = Path(tempfile.mkdtemp(prefix=args.query + ".", dir=parent))
     trial = output / args.query / "full/attempt-01"
     common.new_dir(trial)
     command = evaluation.launch_args(args.camera, trial, prior=prior, sim=True,
                                      tracking_image_rate_hz=args.tracking_image_rate_hz)
-    libraries = ("sa_livo/fastlivo_mapping", "liblaser_mapping.so", "libimu_proc.so",
+    libraries = ("yh_livo/fastlivo_mapping", "liblaser_mapping.so", "libimu_proc.so",
                  "liblocalization.so", "libloop_closure.so", "libloop_geometry.so", "libbtc_core.so")
     manifest = output / "manifest.json"
     common.write_json(manifest, dict(

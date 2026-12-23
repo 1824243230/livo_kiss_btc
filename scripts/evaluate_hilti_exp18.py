@@ -108,7 +108,7 @@ def localize(bag, prior, out, stationary, record_load):
     trial.mkdir()
     with rosbag.Bag(str(bag)) as recording:
         sequence = dict(bag=str(bag), begin=recording.get_start_time(), end=recording.get_end_time())
-    command = ['roslaunch', 'sa_livo', 'hilti_exp18.launch', 'use_sim_time:=true',
+    command = ['roslaunch', 'yh_livo', 'hilti_exp18.launch', 'use_sim_time:=true',
                'output_dir:=' + str(trial), 'map_path:=' + str(prior),
                'motion_query:=' + str(not stationary).lower()]
     c.write_json(out / 'manifest.json', dict(profile=PROFILE, sequences={'exp18': sequence},

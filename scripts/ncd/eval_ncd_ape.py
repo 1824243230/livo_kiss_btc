@@ -13,7 +13,7 @@ sys.path.insert(0, str(WORKSPACE / "scripts"))
 import ncd_common as ncd
 
 DEFAULT_RIG = WORKSPACE / ".deps/src/halo_description/urdf/halo.urdf.xacro"
-RUNS = WORKSPACE / "src/sa_livo/Log/ncd_direct"
+RUNS = WORKSPACE / "src/yh_livo/Log/ncd_direct"
 QUAD_GT_FILES = {seq: f"gt-nc-quad-{seq}.csv" for seq in ("easy", "medium")}
 
 
@@ -73,7 +73,7 @@ def evaluate(est, gt, rig):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "With no paths, score the latest completed replay for each available Quad sequence "
-        "under src/sa_livo/Log/ncd_direct."))
+        "under src/yh_livo/Log/ncd_direct."))
     parser.add_argument("est", nargs="?", type=Path, help="estimated IMU trajectory in TUM format")
     parser.add_argument("gt", nargs="?", type=Path, help="NCD Base CSV, bundled Quad ground truth in TUM format, or IMU-frame TUM reference")
     parser.add_argument("--rig", type=Path, default=DEFAULT_RIG,

@@ -2,7 +2,7 @@
 set -eo pipefail
 source /opt/ros/noetic/setup.bash; source devel/setup.bash
 export LD_LIBRARY_PATH="$PWD/.deps/install/lib:$LD_LIBRARY_PATH" OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=1
-bin=devel/lib/sa_livo
+bin=devel/lib/yh_livo
 e=validation/observability_evidence
 export ROS_HOME="$PWD/$e/offline_ros"
 mkdir -p "$ROS_HOME"
@@ -26,4 +26,4 @@ done
 for x in UniqueObservationSupport RejectBrokenIntervals NoLoopJointRecovery PreserveTurnsAndNullspace; do
   "$bin"/loop_pipeline_test --case "$x"
 done
-(cd build/sa_livo && ctest -V --output-on-failure -R '^(loop_map_export_test)$')
+(cd build/yh_livo && ctest -V --output-on-failure -R '^(loop_map_export_test)$')

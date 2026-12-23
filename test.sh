@@ -14,7 +14,7 @@ USAGE
   exit 0
 fi
 
-if [[ ! -f devel/setup.bash || ! -s build/sa_livo/CTestTestfile.cmake ]]; then
+if [[ ! -f devel/setup.bash || ! -s build/yh_livo/CTestTestfile.cmake ]]; then
   echo '未找到已构建的测试。请先运行 ./build.sh -DCATKIN_ENABLE_TESTING=ON' >&2
   exit 1
 fi

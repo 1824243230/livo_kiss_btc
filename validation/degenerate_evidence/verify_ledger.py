@@ -5,8 +5,11 @@ def current_path(path):
  # Archived references predate the module directories. Require a unique match
  # under the original src/ or tools/ tree, even for duplicate basenames.
  path=Path(path)
+ # Resolve paths recorded before the package rename without rewriting the ledger.
+ if path.parts[:2] == ('src', 'sa_livo'):
+  path = Path('src/yh_livo', *path.parts[2:])
  if path.suffix in ('.cpp','.h') and path.parent.parts[-3:] in (
-     ('src','sa_livo','src'), ('src','sa_livo','tools')) and not path.exists():
+     ('src','yh_livo','src'), ('src','yh_livo','tools')) and not path.exists():
   matches=list(path.parent.glob('*/'+path.name))
   assert len(matches)==1,(path,matches)
   return matches[0]
@@ -48,7 +51,7 @@ assert set(sc)==set((q,s) for q,s,*_ in rows)
 assert set(req)==set(x[0] for x in rows)
 assert len(rows)==len(set(x[3] for x in rows))
 tasks={}; hours=0;prev='无'
-cmake=Path('src/sa_livo/cmake/Tests.cmake').read_text()
+cmake=Path('src/yh_livo/cmake/Tests.cmake').read_text()
 assert t.count('- [x] ')==(18 if pending else 19)
 for part in re.split(r'(?m)^- \[[x ]\] ',t)[1:]:
  n=part.split()[0];assert n not in tasks

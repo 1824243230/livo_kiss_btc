@@ -18,8 +18,8 @@ import research_ncd as research
 CAM0_SHIFT = 0.0018008003299918548
 OFFICIAL_SHA = 'e492a602b281cc758f5f701e7e3a5c20804cfdedc6e62024dc04509937eaf084'
 ROOT = baseline.ROOT
-BIN = ROOT / 'devel/lib/sa_livo'
-PACKAGE = ROOT / 'src/sa_livo'
+BIN = ROOT / 'devel/lib/yh_livo'
+PACKAGE = ROOT / 'src/yh_livo'
 CASES = ('base','shift','no_visual','lio','stationary','original_graph','shift_graph','weighted','medium')
 GRID_PROTOCOL = dict(offsets=[20,65,110,155], archive_budget=30., slow_budget=90.,
                      min_travel_m=5., min_turn_deg=20., position_m=.10, rotation_deg=1.,
@@ -186,7 +186,7 @@ def replay(out, case, *, partition=None, source=None):
     expected.update({'/laserMapping/'+k:v for k,v in switch.items()})
     params={k[len('/laserMapping/'):]:v for k,v in expected.items() if k.startswith('/laserMapping/')}
     with (folder/'launch.yaml').open('w') as f: yaml.safe_dump(params,f)
-    cmd=['roslaunch','sa_livo','ncd_accuracy.launch','params:='+str(folder/'launch.yaml'),'output:='+str(folder)]
+    cmd=['roslaunch','yh_livo','ncd_accuracy.launch','params:='+str(folder/'launch.yaml'),'output:='+str(folder)]
     effective=baseline.verified_params(cmd,expected,set())
     paths=[BIN/'fastlivo_mapping',ROOT/'devel/lib/liblaser_mapping.so',ROOT/'devel/lib/libloop_closure.so',
            PACKAGE/'launch/ncd_accuracy.launch',PACKAGE/'src/mapper/LIVMapper.cpp',PACKAGE/'src/loop/loop_closure.cpp',Path(__file__)]

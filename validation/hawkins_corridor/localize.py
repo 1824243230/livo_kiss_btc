@@ -27,7 +27,7 @@ def capture(name):
     c.write_json(trial/'manifest.json',dict(sequences=dict(hawkins=info),profile=profile,thresholds=dict(clock_wait_s=3)))
     c.write_json(trial/'request.json',dict(offset=0.,start_s=start,motion_query=motion,map=identity,
         bag_sha256=c.sha(bag),input_counts=split['count']))
-    cmd=['roslaunch','sa_livo','localization.launch','map_path:='+str(prior),'calibration_id:=hawkins_vlp16_mei',
+    cmd=['roslaunch','yh_livo','localization.launch','map_path:='+str(prior),'calibration_id:=hawkins_vlp16_mei',
          'sensor_params_file:='+str(trial/'sensor.yaml'),'camera_params_file:='+str(HERE/'camera.yaml'),
          'motion_query:='+str(motion).lower(),'use_sim_time:=true','output_dir:='+str(trial)]
     c.write_json(trial/'params.json',evaluate_ncd.effective(cmd))

@@ -160,10 +160,10 @@ def freeze(folder, mapping_only=False):
 
 FRONTS = ('A','Btheta','B')
 MAPS = (*FRONTS,'C')
-OLD = ROOT/'src/sa_livo/config/hawkins_localization.yaml'
+OLD = ROOT/'src/yh_livo/config/hawkins_localization.yaml'
 LIB = ROOT/'devel/lib'
 THREADS = dict(OMP_NUM_THREADS='4',OPENBLAS_NUM_THREADS='1')
-ROS = [sys.executable, str(ROOT/'src/sa_livo/tests/run_ros_test.py'), '--timeout','1000','--']
+ROS = [sys.executable, str(ROOT/'src/yh_livo/tests/run_ros_test.py'), '--timeout','1000','--']
 
 
 def version():
@@ -171,10 +171,10 @@ def version():
                                'score_runs.py','score_loop.py')]
     files += [ROOT/'scripts'/k for k in ('ncd_common.py','ncd_medium.py','ncd_replay.py',
                                           'ncd_easy.py','evaluate_ncd.py','audit_sensor_input.py')]
-    if (LIB/'sa_livo/build_map_index').is_file():
-        files.append(LIB/'sa_livo/build_map_index')
-    files += [LIB/'sa_livo/fastlivo_mapping', LIB/'sa_livo/offline_mapping',
-              *sorted(LIB.glob('lib*.so')),LOCK,ROOT/'src/sa_livo/config/localization.yaml']
+    if (LIB/'yh_livo/build_map_index').is_file():
+        files.append(LIB/'yh_livo/build_map_index')
+    files += [LIB/'yh_livo/fastlivo_mapping', LIB/'yh_livo/offline_mapping',
+              *sorted(LIB.glob('lib*.so')),LOCK,ROOT/'src/yh_livo/config/localization.yaml']
     return {str(p.relative_to(ROOT)):digest(p) for p in files}
 
 
@@ -197,7 +197,7 @@ def sensor_for(variant):
 
 def launch(folder, bag, seq, loop=True, profile=None):
     from evaluate_ncd import effective
-    cmd = ['roslaunch','sa_livo','mapping_livo_loop.launch',
+    cmd = ['roslaunch','yh_livo','mapping_livo_loop.launch',
            'params_file:='+str(folder/'sensor.yaml'),'camera_params_file:='+str(HERE/'camera.yaml'),
            'direct_bag_path:='+str(bag),'output_dir:='+str(folder/'mapping'),
            'loop_enabled:='+str(loop).lower(),'seq_name:='+seq,'calibration_id:='+RIG]
@@ -233,7 +233,7 @@ def optimize(run):
     out = new_run(run/'C')
     manifest=offline_manifest(run)
     save(out/'manifest.json',manifest)
-    cmd=[str(LIB/'sa_livo/offline_mapping'),'--manifest',str(out/'manifest.json')]
+    cmd=[str(LIB/'yh_livo/offline_mapping'),'--manifest',str(out/'manifest.json')]
     command(out/'inspect.log',cmd+['--inspect'])
     command(out/'solve.log',['/usr/bin/time','-f','%e %M','-o',str(out/'resources.txt')]+
             cmd+['--output',str(out/'mapping')])
@@ -536,7 +536,7 @@ def p1(run,base):
         manifest=base/'C/manifest.json'
         mapping_dir=base/'C/mapping'
         verify_offline(mapping_dir,read(manifest))
-        command(run/'index.log',[str(LIB/'sa_livo/build_map_index'),str(manifest),str(mapping_dir),
+        command(run/'index.log',[str(LIB/'yh_livo/build_map_index'),str(manifest),str(mapping_dir),
                                  str(run/'outbound.idx')])
         index=digest(run/'outbound.idx')
         for group in PAIRED:
@@ -642,7 +642,7 @@ def score_p1(run,truth,auditing):
 
 def protocol(stage, base):
     # Include untracked C++ changes as this workspace may have no commit for a build.
-    source=ROOT/'src/sa_livo'
+    source=ROOT/'src/yh_livo'
     files = [source/'CMakeLists.txt']
     for directory in ('cmake','include','src','tools','tests','launch','config'):
         files.extend(p for p in (source/directory).rglob('*') if p.is_file() and

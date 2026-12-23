@@ -1,9 +1,0 @@
-<launch>
-  <arg name="params" />
-  <arg name="output" />
-  <param name="use_sim_time" value="false" />
-  <node pkg="sa_livo" type="fastlivo_mapping" name="laserMapping" required="true" clear_params="true" output="screen">
-    <env name="SA_LIVO_ACCURACY_OUTPUT" value="$(arg output)" />
-    <rosparam command="load" file="$(arg params)" />
-  </node>
-</launch>

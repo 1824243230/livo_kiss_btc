@@ -1,6 +1,6 @@
 from pathlib import Path
 import sys,shlex,subprocess
-base=Path('build/sa_livo/CMakeFiles/ncd_search_trace_test.dir')
+base=Path('build/yh_livo/CMakeFiles/ncd_search_trace_test.dir')
 f=Path('validation/hawkins_geometry/recall/bin')
 def flags():
  for l in (base/'flags.make').read_text().splitlines():
@@ -9,7 +9,7 @@ def flags():
 for arg in sys.argv[1:]:
  if arg.endswith('.cpp'):
   path=Path(arg)
-  cmd=['g++-9',*flags(),'-fopenmp','-I','src/sa_livo/tests','-fno-access-control','-O2','-c',str(path),'-o',str(f/(path.stem+'.o'))]
+  cmd=['g++-9',*flags(),'-fopenmp','-I','src/yh_livo/tests','-fno-access-control','-O2','-c',str(path),'-o',str(f/(path.stem+'.o'))]
  else:
   original=shlex.split((base/'link.txt').read_text())
   cmd=['g++-9','-fopenmp',str(f/'ncd_search_trace_test.o')]

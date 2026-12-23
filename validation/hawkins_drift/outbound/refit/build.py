@@ -2,7 +2,7 @@ from pathlib import Path
 import shlex,sys,subprocess,shutil,hashlib
 work=Path(__file__).resolve().parent
 root=work.parents[3]
-build=root/'build/sa_livo/CMakeFiles/offline_mapping_core.dir'
+build=root/'build/yh_livo/CMakeFiles/offline_mapping_core.dir'
 t=work/sys.argv[1]
 t.mkdir()
 params=next(shlex.split(l.split(' = ',1)[1]) for l in (build/'flags.make').read_text().splitlines() if l.startswith('CXX_INCLUDES = '))

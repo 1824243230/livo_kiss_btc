@@ -1,0 +1,38 @@
+<launch>
+  <!-- RC2 LIVO uses the rectified bag, or the same three topics via rosbag play. -->
+  <arg name="direct_bag_path" default="" />
+  <arg name="default_params" value="$(find yh_livo)/config/long_corridor.yaml" />
+  <arg name="params_file" default="$(arg default_params)" />
+  <arg name="lio_only" default="false" doc="Use the legacy scan and IMU bag decoded without images." />
+  <arg name="imu_topic" default="$(eval '/handsfree/imu' if arg('lio_only') else '')" />
+  <arg name="image_valid_mask" default="$(eval '/'.join(arg('direct_bag_path').split('/')[:-1] + ['valid_mask.png']) if arg('direct_bag_path') else '')"
+       doc="rectify_mei_bag writes valid_mask.png next to its output. Supply the path for external playback." />
+  <arg name="seq_name" default="$(eval 'long_corridor_lio' if arg('lio_only') else 'SubT_MRS_Hawkins_Long_Corridor_RC')" />
+  <arg name="save_pcd" default="" />
+  <arg name="record_observations" default="" />
+  <!-- Keep evaluation output separate for each invocation. -->
+  <arg name="output_dir" default="$(find yh_livo)/Log/result/$(arg seq_name)/$(anon run)" />
+  <arg name="use_rviz" default="false" />
+  <node pkg="yh_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true" clear_params="true">
+    <rosparam command="load" file="$(arg params_file)" />
+    <!-- Keep the original IMU + scan estimator for the legacy bag. -->
+    <rosparam if="$(eval arg('lio_only') and arg('params_file') == arg('default_params'))">
+      saif/observability_en: false
+      saif/bootstrap_overlap_en: false
+      preprocess/blind: 2.0
+      lio/min_plane_spread_ratio: 0.0
+    </rosparam>
+    <param if="$(eval arg('imu_topic') != '')" name="common/imu_topic" value="$(arg imu_topic)" type="str" />
+    <param if="$(arg lio_only)" name="common/img_en" value="0" type="int" />
+    <param if="$(arg lio_only)" name="gyro_heading/enabled" value="false" type="bool" />
+    <param if="$(arg lio_only)" name="common/image_valid_mask" value="" type="str" />
+    <param unless="$(arg lio_only)" name="common/image_valid_mask" value="$(arg image_valid_mask)" type="str" />
+    <param name="common/direct_bag_path" value="$(arg direct_bag_path)" type="str" />
+    <param name="evo/seq_name" value="$(arg seq_name)" type="str" />
+    <param if="$(eval arg('save_pcd') != '')" name="pcd_save/pcd_save_en" value="$(arg save_pcd)" type="bool" />
+    <param if="$(eval arg('record_observations') != '')" name="evaluation/record_observations" value="$(arg record_observations)" type="bool" />
+    <param name="evaluation/output_dir" value="$(arg output_dir)" type="str" />
+  </node>
+  <node if="$(arg use_rviz)" pkg="rviz" type="rviz" name="rviz"
+        args="-d $(find yh_livo)/rviz_cfg/fast_livo2.rviz" />
+</launch>

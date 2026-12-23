@@ -1,0 +1,26 @@
+<launch>
+  <!-- Hilti-2022/exp07_long_corridor, Phasma25. -->
+  <arg name="camera" default="cam0" doc="Select cam0 or cam2 by the recorded topic name." />
+  <arg name="suffix" value="$(eval {'cam0':'', 'cam2':'_cam2'}[arg('camera')])" />
+  <arg name="direct_bag_path" default="" />
+  <arg name="output_dir" default="$(env HOME)/.ros/yh_livo/hilti_exp07/$(anon run)" />
+  <arg name="seq_name" default="hilti_exp07_$(arg camera)" />
+  <arg name="record_observations" default="false" />
+  <arg name="save_pcd" default="false" />
+  <arg name="loop_enabled" default="false" />
+  <arg name="use_sim_time" default="false" />
+  <arg name="use_rviz" default="false" />
+  <include file="$(find yh_livo)/launch/mapping_livo_loop.launch">
+    <arg name="params_file" value="$(find yh_livo)/config/hilti_2022$(arg suffix).yaml" />
+    <arg name="camera_params_file" value="$(find yh_livo)/config/camera_hilti_2022$(arg suffix).yaml" />
+    <arg name="calibration_id" value="hilti_phasma25_$(arg camera)" />
+    <arg name="direct_bag_path" value="$(arg direct_bag_path)" />
+    <arg name="output_dir" value="$(arg output_dir)" />
+    <arg name="seq_name" value="$(arg seq_name)" />
+    <arg name="record_observations" value="$(arg record_observations)" />
+    <arg name="save_pcd" value="$(arg save_pcd)" />
+    <arg name="loop_enabled" value="$(arg loop_enabled)" />
+    <arg name="use_sim_time" value="$(arg use_sim_time)" />
+    <arg name="use_rviz" value="$(arg use_rviz)" />
+  </include>
+</launch>

@@ -15,7 +15,7 @@ from validation_metrics import (accuracy_by_epoch, accuracy_result, coverage_res
                                 state_metrics, verdict)
 
 ROOT=Path(__file__).resolve().parents[1]
-WRAPPER=ROOT/'src/sa_livo/tests/run_ros_test.py'
+WRAPPER=ROOT/'src/yh_livo/tests/run_ros_test.py'
 CASES={
     'tracking_quality_test': ('unit','real', 'EachCriticalSignalAlone LowVisualHealthyLio InvalidStateOrRollback QualityRecoveryNeedsFramesAndDuration DuplicateStampCriticalRevokesValidity TransientFailureRecovery RecoveryBadFrame CrossedResidualThresholds ObservationTimers'),
     'estimation_result_test': ('unit','real','FusionOkSolveFailed SuccessThenNoUpdateAndReset LegacyUpdateFailure FiniteIterationLimit LaterIterationFailure HealthyLegacyUpdate'),
@@ -38,7 +38,7 @@ def manifest_issues(manifest):
 
 
 def binary_path(binary,build,workspace):
-    paths=(Path(workspace)/'devel/lib/sa_livo'/binary, Path(build)/'devel/lib/sa_livo'/binary)
+    paths=(Path(workspace)/'devel/lib/yh_livo'/binary, Path(build)/'devel/lib/yh_livo'/binary)
     return next((p for p in paths if p.is_file() and os.access(p,os.X_OK)),None)
 
 
@@ -51,7 +51,7 @@ def execute_case(case,build,workspace,output):
     if case['binary'] not in ('tracking_quality_test','relocalization_lifecycle_test'):
         command=[sys.executable,str(WRAPPER),'--timeout','180','--',*command]
     output.mkdir(parents=True,exist_ok=False)
-    env=dict(os.environ,SA_LIVO_TEST_OUTPUT=str(output))
+    env=dict(os.environ,YH_LIVO_TEST_OUTPUT=str(output))
     try:
         result=subprocess.run(command,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=210)
     except (OSError,subprocess.TimeoutExpired) as exc:

@@ -7,7 +7,7 @@ usage() {
 Usage: run_ncd_direct.sh {easy|medium|both} [--output DIR] [--camera cam3|cam0] [--eval] [--save-pcd] [--loop]
   easy, medium   Replay one sequence (quad-easy and quad-medium are aliases).
   both           Replay easy, then medium, in separate output subdirectories.
-  --output DIR   Create a new result directory (default: src/sa_livo/Log/ncd_direct/<unique run>).
+  --output DIR   Create a new result directory (default: src/yh_livo/Log/ncd_direct/<unique run>).
   --camera ID    Use cam3 (the supplied calibration) or cam0 (front right).
   --eval         Score the front end (ape.txt) and, with --loop, the optimized trajectory (optimized_ape.txt).
   --save-pcd     Export the raw and downsampled front-end maps.
@@ -54,9 +54,9 @@ done
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 workspace="$(cd "$script_dir/../.." && pwd)"
-package="$workspace/src/sa_livo"
+package="$workspace/src/yh_livo"
 if [[ ! -f /opt/ros/noetic/setup.bash || ! -f "$workspace/devel/setup.bash" ||
-      ! -x "$workspace/devel/lib/sa_livo/fastlivo_mapping" ]]; then
+      ! -x "$workspace/devel/lib/yh_livo/fastlivo_mapping" ]]; then
   echo "ROS Noetic and a built SA-LIVO workspace are required: $workspace" >&2
   exit 1
 fi
@@ -100,7 +100,7 @@ run_sequence() {
   local launch_log="$result/launch.log"
   echo "Replaying $bag ($camera)"
   echo "Output: $result"
-  if ! ROS_LOG_DIR="$result/ros" roslaunch --skip-log-check sa_livo ncd.launch \
+  if ! ROS_LOG_DIR="$result/ros" roslaunch --skip-log-check yh_livo ncd.launch \
       "camera:=$camera" "direct_bag_path:=$bag" "output_dir:=$result" use_sim_time:=false \
       "loop_enabled:=$loop_enabled" "save_pcd:=$save_pcd" "seq_name:=$seq_name" \
       > "$launch_log" 2>&1; then

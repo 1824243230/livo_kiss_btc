@@ -1,0 +1,74 @@
+# Hilti-2021/UZH_Tracking_Area_Run_2/calibration.yaml (V2, 2021-08-26).
+# The primary 200 Hz IMU is the parent frame of both cameras and LiDARs.
+common:
+  img_topic: /alphasense/cam0/image_raw
+  lid_topic: /os_cloud_node/points
+  imu_topic: /alphasense/imu
+  img_en: 1
+  lidar_en: 1
+  img_compressed_en: false
+  img_rate_hz: 0.0             # Keep all 10 Hz mono8 frames.
+  ros_driver_bug_fix: false
+
+extrin_calib:
+  # The cloud header is os_sensor. Compose T_imu_os_lidar with
+  # T_os_lidar_os_sensor (translation [0, 0, -0.036] metres).
+  extrinsic_T: [0.010254377339094, -0.006657387502187, 0.130729657190738]
+  extrinsic_R: [0.999975731550616, 0.002455644467473, -0.006519671775555,
+                0.002457854216372, -0.999996924709319, 0.000330944943738,
+               -0.006518839042549, -0.000346961314980, -0.999978691950675]
+  # T_cam0_os_sensor = inverse(T_imu_cam0) * T_imu_os_sensor.
+  Rcl: [-0.005286068661823, 0.999985105901324, -0.001358474740606,
+         0.003441571516380, 0.001376678295808, 0.999993130147586,
+         0.999980106333921, 0.005281357059339, -0.003448797473271]
+  Pcl: [0.052792592156416, -0.136493797996719, -0.040695058022187]
+
+time_offset:
+  img_time_offset: 0.0        # No camera time correction in calibration V2.
+  exposure_time_init: 0.0
+
+preprocess:
+  lidar_type: 3               # Ouster PointCloud2, t in nanoseconds.
+  scan_line: 64
+  scan_rate: 10
+  feature_extract_enabled: false
+  point_filter_num: 3
+  filter_size_surf: 0.3
+  blind: 0.8
+
+imu:
+  imu_en: true
+  imu_int_frame: 30
+  gravity_norm: 9.805
+  # Estimator noise settings, separate from the bias observations in calibration V2.
+  acc_cov: 0.5
+  gyr_cov: 0.01
+  b_acc_cov: 0.0001
+  b_gyr_cov: 0.0001
+
+lio:
+  max_iterations: 5
+  voxel_size: 0.5
+  max_layer: 2
+  max_points_num: 50
+  layer_init_num: [5, 5, 5, 5, 5]
+  adaptive_support_en: false
+  chi2_thres: 25.0
+
+saif:
+  force_lio_only_en: false
+  baseline_lio_association_en: true
+
+publish:
+  dense_map_en: true
+  pub_scan_num: 1
+
+evo:
+  seq_name: UZH_Tracking_Area_Run_2
+  pose_output_en: false
+
+pcd_save:
+  pcd_save_en: false
+  interval: -1
+  filter_size_pcd: 0.1
+  color_delay_frames: 0

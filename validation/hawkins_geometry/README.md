@@ -93,7 +93,7 @@ batch="$PWD/$d/runs/final"
 set -e
 ./build.sh --make-args -j3 -l18
 source devel/setup.bash
-(cd build/sa_livo && ctest -j2 -V --output-on-failure)
+(cd build/yh_livo && ctest -j2 -V --output-on-failure)
 for name in test_score_runs test_online_probe test_refined
 do
   /usr/bin/python3 -B "$v/$name.py" -v

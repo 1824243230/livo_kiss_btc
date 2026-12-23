@@ -31,7 +31,7 @@ def intervals(rows):
 
 
 def main():
-    cfg = yaml.safe_load((ROOT/'src/sa_livo/config/localization.yaml').read_text())['localization']
+    cfg = yaml.safe_load((ROOT/'src/yh_livo/config/localization.yaml').read_text())['localization']
     with REF.open() as f:
         data = list(csv.reader(f))[1:]
     t0 = int(data[0][0])

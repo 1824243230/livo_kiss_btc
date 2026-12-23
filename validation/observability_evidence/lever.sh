@@ -1,7 +1,7 @@
 #!/bin/bash
 set -eu
 d=validation/observability_evidence
-src=src/sa_livo
+src=src/yh_livo
 {
   echo '#include "saif.h"'
   echo '#include <iostream>'

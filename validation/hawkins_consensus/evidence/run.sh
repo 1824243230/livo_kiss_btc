@@ -13,11 +13,11 @@ trap clean_mixed_probe EXIT
 rays="$root/validation/hawkins_geometry/runs/final/localization/C5/assets/outbound.rays"
 cp check.cpp "$work"
 for variant in baseline unsafe-control guarded; do
-  cp "$root"/src/sa_livo/{src/localization/map_evidence.cpp,include/map_evidence.h} "$work"
+  cp "$root"/src/yh_livo/{src/localization/map_evidence.cpp,include/map_evidence.h} "$work"
   if [[ $variant != baseline ]]; then
     patch -s -d "$work" -p4 < "$variant.patch"
   fi
-  clang++ -std=c++17 -O2 -I"$root/src/sa_livo/include" -I/usr/local/include/pcl-1.12 -I/usr/include/eigen3 $(pkg-config --cflags opencv4) "$work/check.cpp" -o "$work/probe" -L/usr/local/lib -lopencv_features2d -lopencv_core -lcrypto
+  clang++ -std=c++17 -O2 -I"$root/src/yh_livo/include" -I/usr/local/include/pcl-1.12 -I/usr/include/eigen3 $(pkg-config --cflags opencv4) "$work/check.cpp" -o "$work/probe" -L/usr/local/lib -lopencv_features2d -lopencv_core -lcrypto
   echo "$variant"
   failed=0
   "$work/probe" || failed=$?

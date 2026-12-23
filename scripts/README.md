@@ -7,6 +7,7 @@
 | 构建和测试 | [./build.sh](../build.sh) 调用 [build_ros1.sh](build_ros1.sh)，[./test.sh](../test.sh) 调用 CTest |
 | Hilti 退化对照 | [run_hilti_frontend.sh](run_hilti_frontend.sh) 支持 `livo recommended robust`，用 `OUTPUT_DIR` 指定新目录 |
 | Hilti 结果分析 | [evaluate_hilti_frontend.py](evaluate_hilti_frontend.py) 检查单组轨迹，[compare_hilti_degeneracy.py](compare_hilti_degeneracy.py) 以第一组为基准对比退化区间 |
+| Batch-LIO 前端对照 | [benchmark_batch_frontend.py](benchmark_batch_frontend.py) 支持 `hilti`、`easy`、`medium`，按配置串行回放，也可以用 `--score-only` 复算[已有结果](../validation/batch_frontend_20261223/README.md) |
 | NCD 直接回放 | [ncd/run_ncd_direct.sh](ncd/run_ncd_direct.sh) 支持 `easy`、`medium` 或 `both`，可指定 `--output`、`--camera`、`--eval`、`--loop` |
 | NCD 地图与定位 | [导出 PCD](ncd/gen_ncd_pcd_serial.sh) · [定位回放](ncd/run_ncd_localization.py) · [轨迹评分](ncd/eval_ncd_ape.py) |
 | NCD 正式验收 | [evaluate_ncd.py](evaluate_ncd.py) 按 `prepare`、`mapping`、`localize`、`score` 四步执行，详见[验收方案](../docs/experiments/ncd-protocol.md) |

@@ -13,7 +13,7 @@ esac
 if (( $# )); then shift; fi
 if (( $# == 0 )); then set -- control closest neighbors retry combined all; fi
 bag="$PWD/dataset/Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag"
-out=${OUTPUT_DIR:-"$PWD/src/sa_livo/Log/hilti_frontend_${mode}_$(date +%Y%m%d_%H%M%S)"}
+out=${OUTPUT_DIR:-"$PWD/src/yh_livo/Log/hilti_frontend_${mode}_$(date +%Y%m%d_%H%M%S)"}
 mkdir -p "$out"
 out="$(realpath "$out")"
 dirs=()
@@ -34,7 +34,7 @@ for name in "$@"; do
   mkdir "$dest"
   dirs+=("$dest")
   echo "Replaying $mode into $dest"
-  args=(sa_livo hilti_exp18.launch "direct_bag_path:=$bag" "output_dir:=$dest"
+  args=(yh_livo hilti_exp18.launch "direct_bag_path:=$bag" "output_dir:=$dest"
         loop_enabled:=false record_observations:=true "lio_only:=$lio")
   if [[ "$name" == robust ]]; then
     args+=(robust_livo:=true)
@@ -52,7 +52,7 @@ EOF
     args+=(enhanced:=true "refinement_profile_file:=$profile")
   fi
   roslaunch --dump-params "${args[@]}" > "$dest/params.yaml"
-  /usr/bin/python3 src/sa_livo/tests/run_ros_test.py --timeout 900 -- \
+  /usr/bin/python3 src/yh_livo/tests/run_ros_test.py --timeout 900 -- \
     roslaunch --skip-log-check "${args[@]}" > "$dest/launch.log" 2>&1
   /usr/bin/python3 -B scripts/evaluate_hilti_frontend.py "$dest"
 done

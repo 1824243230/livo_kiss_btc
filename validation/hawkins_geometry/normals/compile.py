@@ -3,8 +3,8 @@ import pathlib,subprocess,shlex,hashlib,sys,shutil,tarfile
 work=pathlib.Path(__file__).resolve().parent
 root=work.parents[2]
 # before.tar preserves the original source paths.
-archive_member='src/sa_livo/src/offline_factors.cpp'
-flags=root/'build/sa_livo/CMakeFiles/offline_mapping_core.dir'
+archive_member='src/yh_livo/src/offline_factors.cpp'
+flags=root/'build/yh_livo/CMakeFiles/offline_mapping_core.dir'
 path=work/sys.argv[1]
 path.mkdir()
 with tarfile.open(work.parent/"before.tar") as archive:

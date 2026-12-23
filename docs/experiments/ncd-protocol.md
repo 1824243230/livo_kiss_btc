@@ -7,7 +7,7 @@
 | A · 回环检测 | 完整运行 Quad-Easy，同一配置分别关闭、开启回环 | 第二圈回到第一圈走过的位置时，后端能否加入正确约束？有没有把不同位置误连？ |
 | B · 固定地图重定位 | 固定 A 中开启回环时导出的地图，重启节点，用 Quad-Medium 冷启动 | 没有初始位姿时，系统能否找到地图中的正确位置和朝向，并持续输出有效位姿？ |
 
-所有命令在仓库根目录执行。首次运行可先看[建图与定位快速入门](ncd.md)。下文的 `src/sa_livo/Log/` 路径指向原实验机上的记录，仅在恢复对应批次后可用。
+所有命令在仓库根目录执行。首次运行可先看[建图与定位快速入门](ncd.md)。下文的 `src/yh_livo/Log/` 路径指向原实验机上的记录，仅在恢复对应批次后可用。
 
 ## 1. 数据与运行环境
 
@@ -26,7 +26,7 @@
 cd /home/hyh/Sa-livo_ws
 source /opt/ros/noetic/setup.bash
 source devel/setup.bash
-RUN="$PWD/src/sa_livo/Log/ncd_acceptance/cam0-02"
+RUN="$PWD/src/yh_livo/Log/ncd_acceptance/cam0-02"
 RIG="$PWD/.deps/src/halo_description/urdf/halo.urdf.xacro"
 /usr/bin/python3 scripts/evaluate_ncd.py prepare --run "$RUN" --camera cam0 --dataset "$PWD/dataset" --rig "$RIG"
 /usr/bin/python3 scripts/evaluate_ncd.py mapping --run "$RUN" --mode both
@@ -36,7 +36,7 @@ RIG="$PWD/.deps/src/halo_description/urdf/halo.urdf.xacro"
 
 `mapping` 输出 `off/` 和 `on/`；`localize` 对完整回放和每个冻结起点分别启动节点，在 `medium/<起点>/attempt-*/` 保存独立试次。要重跑某一起点，传 `--start full` 或清单中对应的 `static_...`。离线 `score` 直接读取已封存证据。返回码 0 表示两项通过，1 表示至少一项未通过，2 表示缺少证据或运行错误，原因见报告或标准错误。评分代码、数值库或门槛变更后，用 `score --run "$RUN" --revision <新版本名>` 将新结果保存在 `rescored/<新版本名>/`。
 
-核对两个 bag 都包含 OS0-128 点云 `/os_cloud_node/points`（10 Hz）、Alphasense IMU `/alphasense_driver_ros/imu`（200 Hz）和压缩图像 `/alphasense_driver_ros/cam0/compressed`（30 Hz）。抽查消息头时间递增、三流有共同覆盖，记录各自首尾时间。用 Collection 1 标定核对相机内参和雷达至 IMU 的外参。所有运行固定同一版本的配置，留存输入与配置的 SHA-256。[项目传感器配置](../../src/sa_livo/config/ncd.yaml) · [相机配置](../../src/sa_livo/config/camera_ncd.yaml) · [官方标定说明](https://ori-drs.github.io/newer-college-dataset/multi-cam/calibration-multi/)
+核对两个 bag 都包含 OS0-128 点云 `/os_cloud_node/points`（10 Hz）、Alphasense IMU `/alphasense_driver_ros/imu`（200 Hz）和压缩图像 `/alphasense_driver_ros/cam0/compressed`（30 Hz）。抽查消息头时间递增、三流有共同覆盖，记录各自首尾时间。用 Collection 1 标定核对相机内参和雷达至 IMU 的外参。所有运行固定同一版本的配置，留存输入与配置的 SHA-256。[项目传感器配置](../../src/yh_livo/config/ncd.yaml) · [相机配置](../../src/yh_livo/config/camera_ncd.yaml) · [官方标定说明](https://ori-drs.github.io/newer-college-dataset/multi-cam/calibration-multi/)
 
 ## 2. 真值和坐标系
 
@@ -46,7 +46,7 @@ RIG="$PWD/.deps/src/halo_description/urdf/halo.urdf.xacro"
 
 ## 3. 实验 A · 在 Quad-Easy 上验证自然回环
 
-上面的 `mapping` 命令分别用 `ncd.launch` 的 `loop_enabled:=false/true` 与 `direct_bag_path` 读取同一份完整 Easy bag。两次生效参数保存在清单，运行命令、退出状态与地图身份在各组的 `run.json` 中。[NCD 启动入口](../../src/sa_livo/launch/ncd.launch) · [回环参数](../../src/sa_livo/config/btc_loop.yaml)
+上面的 `mapping` 命令分别用 `ncd.launch` 的 `loop_enabled:=false/true` 与 `direct_bag_path` 读取同一份完整 Easy bag。两次生效参数保存在清单，运行命令、退出状态与地图身份在各组的 `run.json` 中。[NCD 启动入口](../../src/yh_livo/launch/ncd.launch) · [回环参数](../../src/yh_livo/config/btc_loop.yaml)
 
 1. **核对完整性。** 两次 `raw_trajectory.tum` 均应覆盖两圈。查看开启回环一组的 `backend_summary.json`，核对 `finished`、子图数和跳帧数，同时检查 `submaps.csv` 和 `submaps/<id>.pcd`。前端未走完、后端未导出或严重缺帧时，先记录缺失区间。
 2. **先标真实重访。** 用 Easy 真值划分两圈，冻结分界时间。对第二圈每个查询子图，在第一圈中找时间相隔至少 30 秒、锚点真值距离不超过 8 m 的子图。把两片点云按各自锚点的 IMU 真值变到同一系，体素下采样至 0.2 m。分别计算两方向最近邻距离不超过 0.4 m 的点所占比例，两个比例均达到 35% 才标为真重访。保留全部合格历史目标。阈值是本方案的标注约定，先冻结标签再读取检测结果。
@@ -55,12 +55,12 @@ RIG="$PWD/.deps/src/halo_description/urdf/halo.urdf.xacro"
 
 ## 4. 实验 B · 在 Quad-Medium 上验证无初值重定位
 
-固定 `on/optimized_map.pcd` 及同目录的 `optimized_map.pcd.yaml`。核对点云非空，元数据含实际重力、地图版本、`frame_id: map` 和 `calibration_id: ncd2021_c1`，记录两文件哈希。缺失地图或元数据时记录建图导出失败，定位实验待测。地图可用时，即使 A 的回环召回率未达标，B 仍可独立测量。[定位启动文件](../../src/sa_livo/launch/localization.launch) · [定位默认参数](../../src/sa_livo/config/localization.yaml)
+固定 `on/optimized_map.pcd` 及同目录的 `optimized_map.pcd.yaml`。核对点云非空，元数据含实际重力、地图版本、`frame_id: map` 和 `calibration_id: ncd2021_c1`，记录两文件哈希。缺失地图或元数据时记录建图导出失败，定位实验待测。地图可用时，即使 A 的回环召回率未达标，B 仍可独立测量。[定位启动文件](../../src/yh_livo/launch/localization.launch) · [定位默认参数](../../src/yh_livo/config/localization.yaml)
 
 1. **预选起点。** 先保留一次完整 Medium 回放，观察真实冷启动。另用 Medium 的原始 IMU、雷达和真值预选地图覆盖内的不同静止片段，每个片段取一个起点并留足后续跟踪时间。默认静止门槛含至少 1 秒、5 帧、IMU 波动和相对锚帧的点云运动约束。记录每个起点相对 bag 起始的秒数、实际静止时长和剩余真值覆盖。起点在查看定位输出前固定，同一静止段重复回放只算一个样本。完整回放若与某个起点重合也只计一次。
 2. **运行与取证。** 每个起点使用同一冻结地图，从新定位进程冷启动。工具先实读 `/use_sim_time=true`，启动暂停的 `rosbag play --clock`，等待节点和录制器连接后以 1 倍速释放播放。记录选段内推进的 `/clock`、定位状态、节点已处理进度、发布位姿以及雷达与 IMU 的消息头、到达时间。时钟未推进、倒退或跳出选段时保留环境错误。同一合格起点从新目录重跑，只计一次。播放结束后等待末次处理进度并封存证据。
 
-3. **逐次评分。** 用 `/localization/progress.header.stamp` 标记节点已处理的传感器时间，用 `/localization/pose.header.stamp` 关联真值。以首个已处理雷达时间为零点，记录首次同时满足 `TRACKING`、`valid=true` 并发布正确位姿的耗时。建议要求 **30 秒内正确定位，随后连续 5 秒保持有效跟踪**。该窗口内每个连续 0.5 秒区间均应有可评分位姿，所有可评分位姿的位置误差 ≤ 0.5 m、姿态角误差 ≤ 5°。另列整个可评区间的有效位姿覆盖率、平移与旋转误差 P50/P95，以及任何错误进入有效跟踪的事件。[状态消息](../../src/sa_livo/msg/LocalizationStatus.msg) · [处理进度消息](../../src/sa_livo/msg/LocalizationProgress.msg)
+3. **逐次评分。** 用 `/localization/progress.header.stamp` 标记节点已处理的传感器时间，用 `/localization/pose.header.stamp` 关联真值。以首个已处理雷达时间为零点，记录首次同时满足 `TRACKING`、`valid=true` 并发布正确位姿的耗时。建议要求 **30 秒内正确定位，随后连续 5 秒保持有效跟踪**。该窗口内每个连续 0.5 秒区间均应有可评分位姿，所有可评分位姿的位置误差 ≤ 0.5 m、姿态角误差 ≤ 5°。另列整个可评区间的有效位姿覆盖率、平移与旋转误差 P50/P95，以及任何错误进入有效跟踪的事件。[状态消息](../../src/yh_livo/msg/LocalizationStatus.msg) · [处理进度消息](../../src/yh_livo/msg/LocalizationProgress.msg)
 4. **区分失败原因。** 对每个起点保存 `state_name`、`attempt_id`、`reason` 和首末传感器时间。持续 `WAIT_STATIONARY` 且尝试数为零，说明匹配未触发。进入 `RELOCALIZING` 后被拒，说明已尝试匹配。经过 `VERIFYING` 或 `RECOVERING` 但没有正确有效位姿，记录最后到达的阶段。系统宣布有效跟踪而位姿超限，记作错误定位。
 5. **汇总判定。** 分别报告完整回放结果，以及预选合格起点的“成功数 / 总数”。合格起点即使一直等待静止也计入分母。首轮建议至少有 **3 个不同合格起点，成功率 ≥ 80%，且错误定位为 0**。仅有 1–2 个合格起点时，给出逐次结果和已验证的能力，整体成功率标记为样本不足。无合格静止窗口时，完整回放仍可说明默认初始化在这段数据上的表现，匹配器能力另记为证据不足。
 
@@ -73,7 +73,7 @@ RIG="$PWD/.deps/src/halo_description/urdf/halo.urdf.xacro"
 | Medium 冷启动 | 实际处理 190.89 s、1,910 条进度。直到结束仍在等待静止，匹配启动 0 次，位姿输出 0 条。 |
 | Medium 总体 | 证据不足。1,556 个留足 35 s 后续观察且在 Easy 覆盖内的候选时间中，满足真值静止门槛的为 0，独立起点数为 0，成功率留空。另有 Easy 留出圈对齐 P95 为 0.152 m、1.33°，超过 0.10 m、1° 门槛。 |
 
-原始输入、固定地图及完整 ROS 录制都保存在运行目录。首轮清单在评分代码定稿前生成，首轮评分版本单独封存；修订评分保留了同一份真实输入和原始回放。输入清单 `src/sa_livo/Log/ncd_acceptance/cam0-01/manifest.json` · 修订评分 `src/sa_livo/Log/ncd_acceptance/cam0-01/rescored/final/summary.json` · 候选静止段筛选计数 `src/sa_livo/Log/ncd_acceptance/cam0-01/selection.json`
+原始输入、固定地图及完整 ROS 录制都保存在运行目录。首轮清单在评分代码定稿前生成，首轮评分版本单独封存；修订评分保留了同一份真实输入和原始回放。输入清单 `src/yh_livo/Log/ncd_acceptance/cam0-01/manifest.json` · 修订评分 `src/yh_livo/Log/ncd_acceptance/cam0-01/rescored/final/summary.json` · 候选静止段筛选计数 `src/yh_livo/Log/ncd_acceptance/cam0-01/selection.json`
 
 ## 6. 离线运动重定位与 Easy 图边消融
 
@@ -84,15 +84,15 @@ cd /home/hyh/Sa-livo_ws
 source /opt/ros/noetic/setup.bash
 ./build.sh fastlivo_mapping ncd_motion_match
 source devel/setup.bash
-BASE="$PWD/src/sa_livo/Log/ncd_acceptance/cam0-01"
-STUDY="$PWD/src/sa_livo/Log/ncd_research/cam0-02"
+BASE="$PWD/src/yh_livo/Log/ncd_acceptance/cam0-01"
+STUDY="$PWD/src/yh_livo/Log/ncd_research/cam0-02"
 /usr/bin/python3 scripts/research_ncd.py collect --sequence medium --run "$BASE" --output "$STUDY"
 /usr/bin/python3 scripts/research_ncd.py collect --sequence easy --run "$BASE" --output "$STUDY"
 /usr/bin/python3 scripts/research_ncd.py match --batch bound --run "$BASE" --output "$STUDY"
 /usr/bin/python3 scripts/research_ncd.py score --batch bound --run "$BASE" --output "$STUDY"
 ```
 
-本地已封存的 `cam0-01` 可直接用最后一条命令复算，将 `STUDY` 改为 `$PWD/src/sa_livo/Log/ncd_research/cam0-01`。每个命名批次保留自己的搜索证据。评分内容改变时添加 `--revision <名称>`。查询点云已经过 SA-LIVO 去畸变，在各自锚 IMU 系表达；重力取自查询前一秒旋转补偿后的 IMU 加速度均值，运动加速度会影响该估计。
+本地已封存的 `cam0-01` 可直接用最后一条命令复算，将 `STUDY` 改为 `$PWD/src/yh_livo/Log/ncd_research/cam0-01`。每个命名批次保留自己的搜索证据。评分内容改变时添加 `--revision <名称>`。查询点云已经过 SA-LIVO 去畸变，在各自锚 IMU 系表达；重力取自查询前一秒旋转补偿后的 IMU 加速度均值，运动加速度会影响该估计。
 
 | Medium 预定偏移 | 查询子图 | 全图搜索耗时 | 两个后续子图复核 |
 |---|---:|---:|---|
@@ -101,7 +101,7 @@ STUDY="$PWD/src/sa_livo/Log/ncd_research/cam0-02"
 | 110 s | 114 | 30.16 s | 搜索超时 |
 | 155 s | 159 | 19.55 s | 160、161 均通过 |
 
-四次均实际调用 KISS。几何复核通过 1/4。第 155 秒候选的两次 GICP 平移修正仅 2.85 cm、3.13 cm，按归档 Easy 变换计算的位置和姿态诊断误差却达 **25.00 m、89.74°**，提示可能匹配到了另一个几何相似的位置。Easy 对齐超过预定门槛，四个查询的可认证定位成功率留空。这组结果也说明仅凭相邻子图的几何一致性来判定全局位置会有风险。匹配原始证据 `src/sa_livo/Log/ncd_research/cam0-01/match-bound.json` · 离线实验摘要 `src/sa_livo/Log/ncd_research/cam0-01/research_summary.json`
+四次均实际调用 KISS。几何复核通过 1/4。第 155 秒候选的两次 GICP 平移修正仅 2.85 cm、3.13 cm，按归档 Easy 变换计算的位置和姿态诊断误差却达 **25.00 m、89.74°**，提示可能匹配到了另一个几何相似的位置。Easy 对齐超过预定门槛，四个查询的可认证定位成功率留空。这组结果也说明仅凭相邻子图的几何一致性来判定全局位置会有风险。匹配原始证据 `src/yh_livo/Log/ncd_research/cam0-01/match-bound.json` · 离线实验摘要 `src/yh_livo/Log/ncd_research/cam0-01/research_summary.json`
 
 | Easy 最终批量图的回环边 | 留出三维平移 P95 | 水平 P95 | 高度绝对误差 P95 | 姿态 P95 |
 |---|---:|---:|---:|---:|
@@ -110,11 +110,11 @@ STUDY="$PWD/src/sa_livo/Log/ncd_research/cam0-02"
 | 仅 70→154 | 16.52 cm | 5.51 cm | 16.16 cm | 1.40° |
 | 两条一起 | 15.20 cm | 10.70 cm | 13.97 cm | 1.33° |
 
-本次固定里程计和求解器后，69→155 单独加入时对水平误差的影响最大，70→154 单独加入时高度误差最高；两条一起的结果介于两组单边实验之间。无回环时高度 P95 已有 12.61 cm，仍需独立标定或测量控制点区分前端高度估计、重力方向和 Base→IMU 外参的影响。静止条件的逐窗口数据 `src/sa_livo/Log/ncd_research/cam0-01/stationary_windows.json` · 分轴指标与图边身份 `src/sa_livo/Log/ncd_research/cam0-01/research_summary.json`
+本次固定里程计和求解器后，69→155 单独加入时对水平误差的影响最大，70→154 单独加入时高度误差最高；两条一起的结果介于两组单边实验之间。无回环时高度 P95 已有 12.61 cm，仍需独立标定或测量控制点区分前端高度估计、重力方向和 Base→IMU 外参的影响。静止条件的逐窗口数据 `src/yh_livo/Log/ncd_research/cam0-01/stationary_windows.json` · 分轴指标与图边身份 `src/yh_livo/Log/ncd_research/cam0-01/research_summary.json`
 
 ## 7. Easy 地图精度与 Medium 运动重定位对照
 
-物理 cam0 的零时移与官方 +1.80080033 ms 时移回放各有 5,971 条压缩图像记录。对照记录了图像头时间与实际进入同步器的时间，最大误差分别为 119 ns 和 144 ns。三个传感器话题、原始 bag、标定原件和评分规则保存在批次协议中。协议 `src/sa_livo/Log/ncd_accuracy/cam0-01/protocol.json` · 封存输入索引 `src/sa_livo/Log/ncd_accuracy/cam0-01/scored/evidence.json`
+物理 cam0 的零时移与官方 +1.80080033 ms 时移回放各有 5,971 条压缩图像记录。对照记录了图像头时间与实际进入同步器的时间，最大误差分别为 119 ns 和 144 ns。三个传感器话题、原始 bag、标定原件和评分规则保存在批次协议中。协议 `src/yh_livo/Log/ncd_accuracy/cam0-01/protocol.json` · 封存输入索引 `src/yh_livo/Log/ncd_accuracy/cam0-01/scored/evidence.json`
 
 | Easy 第二圈 | 实测 P95 | 判定 |
 |---|---|---|
@@ -124,7 +124,7 @@ STUDY="$PWD/src/sa_livo/Log/ncd_research/cam0-02"
 | 原图，两条边整体降至 0.25 权重，在同一快照求解 | 三维 15.20 → 15.12 cm，姿态 1.330 → 1.334° | 姿态略差，组合收益判据未通过 |
 | 官方时移与 0.25 边权，实际导图 | 三维 **15.06 cm，姿态 1.22°**。同一时移、原权重重放为 16.70 cm、1.25° | 两项均超过 10 cm、1°。回环精确率 2/2、召回率 2/90、误边 0 |
 
-Easy 的 1 秒静止窗口逐个 IMU 起点检查，合格数为 0。首批 30 个样本也缺完整真值姿态覆盖。初始化引起的高度偏差仍缺独立证据。时移改变后，回环端点从 69→155、70→154 变为 75→160、77→161。边权贡献在各自冻结图上求解。两次时移地图回放之间发生过重建，映射库的二进制哈希不同，快照内干预使用同一求解器。共同时间、逐轴指标、边矩阵和地图身份 `src/sa_livo/Log/ncd_accuracy/cam0-01/scored/report.json`
+Easy 的 1 秒静止窗口逐个 IMU 起点检查，合格数为 0。首批 30 个样本也缺完整真值姿态覆盖。初始化引起的高度偏差仍缺独立证据。时移改变后，回环端点从 69→155、70→154 变为 75→160、77→161。边权贡献在各自冻结图上求解。两次时移地图回放之间发生过重建，映射库的二进制哈希不同，快照内干预使用同一求解器。共同时间、逐轴指标、边矩阵和地图身份 `src/yh_livo/Log/ncd_accuracy/cam0-01/scored/report.json`
 
 | Medium 起点 | 历史地图，原顺序 30 s | 历史地图，轮转 30 s | 历史地图，轮转 90 s | 候选地图，轮转 30 s |
 |---:|---|---|---|---|
@@ -133,9 +133,9 @@ Easy 的 1 秒静止窗口逐个 IMU 起点检查，合格数为 0。首批 30 �
 | 110 s | 未完成 | 未完成 | 未完成 | 未完成 |
 | 155 s | 单一几何候选，诊断偏差约 25 m、90° | 未完成 | 单一几何候选，仍偏约 25 m、90° | 未完成 |
 
-155 秒旧候选单独复核时，子图 160、161、162 均通过。Easy 第一、二圈附近锚点给出 **25.00 m、90.04°** 和 **24.98 m、89.98°** 的诊断偏差。不同地点的一致局部结构仍可通过 GICP。轮转方案还会在无候选且块内存在空间间隙时继续分块搜索，改变了总工作量。原预算下前三个起点新增的完整有效几何结论为 0/3。额外的 40 秒真实观测单列，各地图均未通过独立对齐，真实正例和四起点的认证成功率均不可评。正式静止批次 1,556 个窗口、0 个合格起点、成功率为 `null`。候选、分块、远距复核与局部锚点 `src/sa_livo/Log/ncd_accuracy/cam0-01/scored/report.json`
+155 秒旧候选单独复核时，子图 160、161、162 均通过。Easy 第一、二圈附近锚点给出 **25.00 m、90.04°** 和 **24.98 m、89.98°** 的诊断偏差。不同地点的一致局部结构仍可通过 GICP。轮转方案还会在无候选且块内存在空间间隙时继续分块搜索，改变了总工作量。原预算下前三个起点新增的完整有效几何结论为 0/3。额外的 40 秒真实观测单列，各地图均未通过独立对齐，真实正例和四起点的认证成功率均不可评。正式静止批次 1,556 个窗口、0 个合格起点、成功率为 `null`。候选、分块、远距复核与局部锚点 `src/yh_livo/Log/ncd_accuracy/cam0-01/scored/report.json`
 
-合成回归场景中，唯一位置误差约 0.17 mm、0.0012°，相隔 30 m 的两处位置被判为歧义。更换柱体布局、查询位姿以及地图和扫描的采样种子后，独立留出场景的唯一位置和重复位置均被拒绝，泛化目标未通过。两次冻结证据评分的报告完全相同。回归场景 `src/sa_livo/Log/ncd_accuracy/cam0-01/component-controls-knxu1gza/control.json` · 独立留出 `src/sa_livo/Log/ncd_accuracy/cam0-01/heldout-controls-74s6swep/control.json` · 独立复算 `src/sa_livo/Log/ncd_accuracy/cam0-01/independent-score/report.json`
+合成回归场景中，唯一位置误差约 0.17 mm、0.0012°，相隔 30 m 的两处位置被判为歧义。更换柱体布局、查询位姿以及地图和扫描的采样种子后，独立留出场景的唯一位置和重复位置均被拒绝，泛化目标未通过。两次冻结证据评分的报告完全相同。回归场景 `src/yh_livo/Log/ncd_accuracy/cam0-01/component-controls-knxu1gza/control.json` · 独立留出 `src/yh_livo/Log/ncd_accuracy/cam0-01/heldout-controls-74s6swep/control.json` · 独立复算 `src/yh_livo/Log/ncd_accuracy/cam0-01/independent-score/report.json`
 
 ### 从封存证据复算
 
@@ -144,7 +144,7 @@ Easy 的 1 秒静止窗口逐个 IMU 起点检查，合格数为 0。首批 30 �
 ```bash
 source /opt/ros/noetic/setup.bash
 source devel/setup.bash
-NCD_CAPTURE="$PWD/src/sa_livo/Log/ncd_accuracy/cam0-01"
+NCD_CAPTURE="$PWD/src/yh_livo/Log/ncd_accuracy/cam0-01"
 /usr/bin/python3 scripts/score_accuracy_ncd.py --output "$NCD_CAPTURE" \
   --evidence "$NCD_CAPTURE/scored/evidence.json" --dest "$NCD_CAPTURE/rescore-local"
 cmp "$NCD_CAPTURE/scored/report.json" "$NCD_CAPTURE/rescore-local/report.json"
@@ -158,16 +158,16 @@ cmp "$NCD_CAPTURE/scored/report.json" "$NCD_CAPTURE/rescore-local/report.json"
 source /opt/ros/noetic/setup.bash
 ./build.sh fastlivo_mapping ncd_graph_study ncd_motion_match
 source devel/setup.bash
-NCD_BASE="$PWD/src/sa_livo/Log/ncd_acceptance/cam0-01"
-NCD_HISTORY="$PWD/src/sa_livo/Log/ncd_research/cam0-01"
-NCD_NEW="$PWD/src/sa_livo/Log/ncd_accuracy/cam0-02"
+NCD_BASE="$PWD/src/yh_livo/Log/ncd_acceptance/cam0-01"
+NCD_HISTORY="$PWD/src/yh_livo/Log/ncd_research/cam0-01"
+NCD_NEW="$PWD/src/yh_livo/Log/ncd_accuracy/cam0-02"
 /usr/bin/python3 scripts/accuracy_ncd.py prepare --output "$NCD_NEW" \
   --run "$NCD_BASE" --study "$NCD_HISTORY" \
-  --official "$PWD/src/sa_livo/Log/ncd_accuracy/cam0-01/camchain-imucam.yaml"
-/usr/bin/python3 src/sa_livo/tests/run_ros_test.py --timeout 7200 -- \
+  --official "$PWD/src/yh_livo/Log/ncd_accuracy/cam0-01/camchain-imucam.yaml"
+/usr/bin/python3 src/yh_livo/tests/run_ros_test.py --timeout 7200 -- \
   /usr/bin/python3 scripts/accuracy_ncd.py replay --output "$NCD_NEW" \
   base shift no_visual lio original_graph shift_graph weighted medium
-/usr/bin/python3 src/sa_livo/tests/run_ros_test.py --timeout 7200 -- \
+/usr/bin/python3 src/yh_livo/tests/run_ros_test.py --timeout 7200 -- \
   /usr/bin/python3 scripts/accuracy_ncd.py stationary-controls --output "$NCD_NEW"
 /usr/bin/python3 scripts/motion_ncd_study.py --output "$NCD_NEW" recheck original round_robin slow
 /usr/bin/python3 scripts/motion_ncd_study.py --output "$NCD_NEW" --candidate round_robin
@@ -183,8 +183,8 @@ NCD_NEW="$PWD/src/sa_livo/Log/ncd_accuracy/cam0-02"
 
 ```bash
 source devel/setup.bash
-NCD_STUDY="$PWD/src/sa_livo/Log/ncd_accuracy/cam0-01"
-NCD_STAGE="$PWD/src/sa_livo/Log/ncd_stage2/cam0-01"
+NCD_STUDY="$PWD/src/yh_livo/Log/ncd_accuracy/cam0-01"
+NCD_STAGE="$PWD/src/yh_livo/Log/ncd_stage2/cam0-01"
 /usr/bin/python3 scripts/score_ncd_stage2.py score --study "$NCD_STUDY" \
   --run "$NCD_STAGE" --seal "$NCD_STAGE/evidence.json" --output "$NCD_STAGE/rescore-local"
 cmp "$NCD_STAGE/independent/report.json" "$NCD_STAGE/rescore-local/report.json"
@@ -198,10 +198,10 @@ cmp "$NCD_STAGE/independent/report.json" "$NCD_STAGE/rescore-local/report.json"
 cmake --build .deps/build/kiss --target install -j2
 ./build.sh
 source devel/setup.bash
-NCD_STUDY="$PWD/src/sa_livo/Log/ncd_accuracy/cam0-01"
-NCD_STAGE="$PWD/src/sa_livo/Log/ncd_stage2/cam0-02"
+NCD_STUDY="$PWD/src/yh_livo/Log/ncd_accuracy/cam0-01"
+NCD_STAGE="$PWD/src/yh_livo/Log/ncd_stage2/cam0-02"
 ros_replay() {
-  /usr/bin/python3 src/sa_livo/tests/run_ros_test.py --timeout 1800 -- \
+  /usr/bin/python3 src/yh_livo/tests/run_ros_test.py --timeout 1800 -- \
     /usr/bin/python3 scripts/ncd_stage2_capture.py --study "$NCD_STUDY" "$@"
 }
 ros_replay --case weighted --output "$NCD_STAGE/graph-repeat"

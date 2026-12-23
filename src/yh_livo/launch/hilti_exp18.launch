@@ -1,0 +1,63 @@
+<launch>
+  <!-- The exp18 bag uses the same Phasma25 calibration as exp07. -->
+  <arg name="direct_bag_path" default="" />
+  <arg name="map_path" default="" />
+  <arg name="loop_enabled" default="false" />
+  <!-- Zero disables rate filtering. Use the recorded timestamps in both modes. -->
+  <arg name="mapping_img_rate_hz" default="0" doc="Use every cam0 image at its recorded timestamp." />
+  <arg name="enhanced" default="false" doc="Enable the experimental exp18 degeneracy profile for mapping." />
+  <arg name="robust_livo" default="false" doc="Enable corridor recovery for joint LIVO mapping. Ignored with lio_only:=true." />
+  <arg name="super_lio" default="false" doc="Use the exp18 Super-LIO refinements on top of degeneracy protection." />
+  <!-- Resolve the requested mode before adding any recovery-specific defaults. -->
+  <arg name="lio_only" if="$(arg robust_livo)" default="false" />
+  <arg name="frontend_profile_file" default="$(eval find('yh_livo') + '/config/hilti_exp18_degeneracy.yaml' if arg('enhanced') or arg('super_lio') or (arg('robust_livo') and not arg('lio_only')) else '')" />
+  <arg name="lio_only" unless="$(arg robust_livo)" default="$(eval arg('frontend_profile_file') == '')" doc="Set true explicitly to combine the exp18 LIO parameters with a frontend profile." />
+  <arg name="refinement_profile_file" if="$(eval arg('robust_livo') and not arg('lio_only'))"
+       default="$(find yh_livo)/config/hilti_exp18_robust_livo.yaml" />
+  <arg name="refinement_profile_file" unless="$(eval arg('robust_livo') and not arg('lio_only'))"
+       default="$(eval find('yh_livo') + '/config/hilti_exp18_super_' + ('lio' if arg('lio_only') else 'livo') + '.yaml' if arg('super_lio') else '')" />
+  <arg name="batch_profile_file" default="" doc="Optional mapping overlay loaded after the frontend and refinement profiles." />
+  <arg name="record_observations" default="false" />
+  <arg name="save_pcd" default="" />
+  <arg name="seq_name" default="" />
+  <arg name="use_rviz" default="false" />
+  <arg name="motion_query" default="true" />
+  <arg name="localization_params" default="$(find yh_livo)/config/hilti_exp18_localization.yaml" />
+  <arg name="output_dir" default="$(env HOME)/.ros/yh_livo/hilti_exp18/$(anon run)" />
+  <arg name="use_sim_time" default="false" />
+  <arg name="sensor" value="$(find yh_livo)/config/hilti_2022.yaml" />
+  <arg name="camera" value="$(find yh_livo)/config/camera_hilti_2022.yaml" />
+  <arg name="rig" value="hilti_phasma25_cam0" />
+  <include file="$(find yh_livo)/launch/mapping_livo_loop.launch" if="$(eval arg('map_path') == '')">
+    <arg name="params_file" value="$(arg sensor)" />
+    <arg name="camera_params_file" value="$(arg camera)" />
+    <arg name="direct_bag_path" value="$(arg direct_bag_path)" />
+    <arg name="loop_enabled" value="$(arg loop_enabled)" />
+    <arg name="loop_profile_file" value="$(find yh_livo)/config/hilti_exp18_loop.yaml" />
+    <arg name="lio_profile_file" value="$(eval find('yh_livo') + '/config/hilti_exp18_lio.yaml' if arg('lio_only') else '')" />
+    <arg name="frontend_profile_file" value="$(arg frontend_profile_file)" />
+    <arg name="refinement_profile_file" value="$(arg refinement_profile_file)" />
+    <arg name="batch_profile_file" value="$(arg batch_profile_file)" />
+    <arg name="record_observations" value="$(arg record_observations)" />
+    <arg name="save_pcd" value="$(arg save_pcd)" />
+    <arg name="seq_name" value="$(arg seq_name)" />
+    <arg name="use_rviz" value="$(arg use_rviz)" />
+    <arg name="img_rate_hz" value="$(arg mapping_img_rate_hz)" />
+    <arg name="output_dir" value="$(arg output_dir)" />
+    <arg name="calibration_id" value="$(arg rig)" />
+    <arg name="use_sim_time" value="$(arg use_sim_time)" />
+  </include>
+  <include file="$(find yh_livo)/launch/localization.launch" if="$(eval arg('map_path') != '')">
+    <arg name="sensor_params_file" value="$(arg sensor)" />
+    <arg name="camera_params_file" value="$(arg camera)" />
+    <arg name="direct_bag_path" value="$(arg direct_bag_path)" />
+    <arg name="map_path" value="$(arg map_path)" />
+    <arg name="use_rviz" value="$(arg use_rviz)" />
+    <arg name="motion_query" value="$(arg motion_query)" />
+    <arg name="localization_overrides_file" value="$(arg localization_params)" />
+    <arg name="img_rate_hz" value="0" />
+    <arg name="output_dir" value="$(arg output_dir)" />
+    <arg name="calibration_id" value="$(arg rig)" />
+    <arg name="use_sim_time" value="$(arg use_sim_time)" />
+  </include>
+</launch>

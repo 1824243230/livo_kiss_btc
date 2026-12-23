@@ -1,0 +1,25 @@
+# Raw RC2 input. Paths are relative to the workspace root.
+dataset: SubT-MRS
+sequence: SubT_MRS_Hawkins_Long_Corridor_RC
+platform: RC2
+bag: dataset/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag
+# The reference is optional, only used for offline scoring.
+reference: dataset/Long_Corridor_Rosbag/ground_truth_path.csv
+calibration: src/yh_livo/config/long_corridor.yaml
+calibration_key: calibration_reference
+rectification: validation/hawkins_corridor/rectify.yaml
+calibration_confirmed: true
+calibration_source: CMU AirLab SubT_MRS_Hawkins_Long_Corridor_RC Intrinsics and Extrinsics YAML
+reference_confirmed: true
+reference_note: CMU AirLab SubT-MRS Sensor Fusion Challenge ground_truth_path.csv for Hawkins Long Corridor RC, scored in the IMU frame.
+lidar_kind: velodyne_packets
+# Decode /velodyne_packets with --images before applying the MEI rectification.
+# Both converters write header.stamp as bag time. The raw recording clock differs.
+lidar_topic: /velodyne_packets
+imu_topic: /imu/data
+image_topic: /camera_1/image_raw
+imu_acc_scale: 1.0
+image_rate_hz: 10.0
+gravity_norm: 9.7946
+# No time offset is fitted against the reference trajectory.
+img_time_offset: 0.0

@@ -2,7 +2,7 @@ from pathlib import Path
 import difflib
 work=Path(__file__).resolve().parent
 root=work.parents[3]
-source=root/'src/sa_livo/src/offline/offline_factors.cpp'
+source=root/'src/yh_livo/src/offline/offline_factors.cpp'
 f=orig=source.read_text()
 def sub(a,b):
  global f
@@ -37,6 +37,6 @@ sub('         value>report.initial.sum()+1.e-7) continue;', '''         value>re
 sub('  report.cost=cost();','''  report.cost=cost();
   if(!stops.empty())std::cerr<<"stationary_cost "<<initialStop<<" -> "<<stopCost()<<"\\n";''')
 (work/'offline_factors.cpp').write_text(f)
-patch=''.join(difflib.unified_diff(orig.splitlines(True),f.splitlines(True),'a/src/sa_livo/src/offline/offline_factors.cpp','b/src/sa_livo/src/offline/offline_factors.cpp'))
-patch+=''.join(difflib.unified_diff([], (work/'rest_gate.h').read_text().splitlines(True),'/dev/null','b/src/sa_livo/src/offline/rest_gate.h'))
+patch=''.join(difflib.unified_diff(orig.splitlines(True),f.splitlines(True),'a/src/yh_livo/src/offline/offline_factors.cpp','b/src/yh_livo/src/offline/offline_factors.cpp'))
+patch+=''.join(difflib.unified_diff([], (work/'rest_gate.h').read_text().splitlines(True),'/dev/null','b/src/yh_livo/src/offline/rest_gate.h'))
 (work/'stationary.patch').write_text(patch)

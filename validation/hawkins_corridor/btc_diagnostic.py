@@ -22,7 +22,7 @@ def main():
     p=path/'btc_plan.json'
     p.write_text(json.dumps(plan,indent=2)+'\n')
     out=path/'btc_replay'
-    subprocess.run([str(ROOT/'devel/lib/sa_livo/ncd_btc_replay'),str(p),str(out)],check=True)
+    subprocess.run([str(ROOT/'devel/lib/yh_livo/ncd_btc_replay'),str(p),str(out)],check=True)
     trace=rows(out/'queries.csv')
     assert len(trace)==len(plan['nodes']) and all(r['reason']=='no_candidate' for r in trace)
     regions=json.loads((path/'loop_score/queries.json').read_text())['return_vs_outbound']

@@ -18,17 +18,17 @@
 
 ## 运行方法
 
-[`hilti_exp18.launch`](../../src/sa_livo/launch/hilti_exp18.launch) 建图默认启用 [pv10+i900+be0.1+κth0.03 LIO](../../src/sa_livo/config/hilti_exp18_lio.yaml)。平面方差项乘以 10，用前 900 条 IMU 样本初始化，激光束角误差为 0.1°，平面度比值阈值为 0.03。视觉仍按原始图像时刻运行并切分点云，联合更新中的视觉权重为零。传入 `map_path` 的已有地图定位流程沿用原配置。
+[`hilti_exp18.launch`](../../src/yh_livo/launch/hilti_exp18.launch) 建图默认启用 [pv10+i900+be0.1+κth0.03 LIO](../../src/yh_livo/config/hilti_exp18_lio.yaml)。平面方差项乘以 10，用前 900 条 IMU 样本初始化，激光束角误差为 0.1°，平面度比值阈值为 0.03。视觉仍按原始图像时刻运行并切分点云，联合更新中的视觉权重为零。传入 `map_path` 的已有地图定位流程沿用原配置。
 
 以下命令直接读取原始 bag。各组保留 cam0、PandarXT-32 和 IMU 的原始消息与采集时间，沿用标定时差，关闭回环。启动参数 `mapping_img_rate_hz:=0` 将 `common/img_rate_hz` 设为 0，关闭相机限频。
 
 ```bash
 bag="$PWD/data/Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag"
-output="$PWD/src/sa_livo/Log/exp18_$(date +%Y%m%d_%H%M%S)"
+output="$PWD/src/yh_livo/Log/exp18_$(date +%Y%m%d_%H%M%S)"
 run_exp18() {
   local name="$1"
   shift
-  roslaunch sa_livo hilti_exp18.launch direct_bag_path:="$bag" output_dir:="$output/$name" \
+  roslaunch yh_livo hilti_exp18.launch direct_bag_path:="$bag" output_dir:="$output/$name" \
     loop_enabled:=false record_observations:=true "$@"
 }
 run_exp18 enhanced enhanced:=true
@@ -36,12 +36,12 @@ run_exp18 enhanced enhanced:=true
 run_exp18 lio
 run_exp18 lio_enhanced lio_only:=true enhanced:=true
 run_exp18 baseline lio_only:=false
-run_exp18 visual frontend_profile_file:="$PWD/src/sa_livo/config/hilti_exp18_visual.yaml"
+run_exp18 visual frontend_profile_file:="$PWD/src/yh_livo/config/hilti_exp18_visual.yaml"
 ```
 
 检查日志中的 `[ DIRECT BAG ] finished` 和 `[ CAMERA INPUT ]`，本包应读入 4,376 张 cam0 图像、1,094 帧雷达和 43,656 条 IMU，且 `rate_filtered`、`queue_evictions` 均为零。初始化和缺少有效雷达点的图像时刻记录在 `rejected_observations.csv`。
 
-`enhanced:=true` 单独使用时在原始 LIVO 参数上加载[退化增强配置](../../src/sa_livo/config/hilti_exp18_degeneracy.yaml)。同时指定 `lio_only:=true` 可保留上述 LIO 参数并叠加增强配置。`frontend_profile_file` 可替换增强配置，例如上面的 `visual` 仅开启[局部视觉质量评估](../../src/sa_livo/config/hilti_exp18_visual.yaml)。方向求解优先于相对先验和自适应阈值，两者不会叠加放大方向门控。
+`enhanced:=true` 单独使用时在原始 LIVO 参数上加载[退化增强配置](../../src/yh_livo/config/hilti_exp18_degeneracy.yaml)。同时指定 `lio_only:=true` 可保留上述 LIO 参数并叠加增强配置。`frontend_profile_file` 可替换增强配置，例如上面的 `visual` 仅开启[局部视觉质量评估](../../src/yh_livo/config/hilti_exp18_visual.yaml)。方向求解优先于相对先验和自适应阈值，两者不会叠加放大方向门控。
 
 方向模式在启动阶段把之前的雷达切片暂存于独立索引，最长 0.5 秒、最多 32 个切片。时间回退或惯性传播中断后，旧索引不能再用于匹配。后续观测通过几何支持、可观测性和方差检查才写入正式地图，之前暂存的点不会补写。可通过 `observations.csv` 的 `admitted`、`reason` 与 `livo_quality.csv` 的 `map_blocked` 核对。
 
@@ -58,7 +58,7 @@ run_exp18 super_lio super_lio:=true lio_only:=true
 
 本项目参考 [Super-LIO 的 OctVoxMap 和观测更新](https://github.com/Liansheng-Wang/Super-LIO/tree/c13c5de2b7c714f1a7242fb9867d41a9ead53c74/src/super_lio)，将邻域搜索适配到已有的八叉树平面地图。切片仍按原时刻参与估计，点与平面的协方差、SAIF 可观测性和正式入图检查均保留。
 
-| 参数 | [LIVO](../../src/sa_livo/config/hilti_exp18_super_livo.yaml) | [纯 LIO](../../src/sa_livo/config/hilti_exp18_super_lio.yaml) | 作用 |
+| 参数 | [LIVO](../../src/yh_livo/config/hilti_exp18_super_livo.yaml) | [纯 LIO](../../src/yh_livo/config/hilti_exp18_super_lio.yaml) | 作用 |
 |---|---|---|---|
 | `lio/ordered_neighbors_en` | 开 | 开 | 本格缺失或匹配失败时，按到体素的最小距离检查最多 7 个相邻格。通过范围和协方差检验后，每点只保留似然最大的一个平面。 |
 | `lio/neighbor_radius_ratio` | 0.25 | 0.25 | 邻格最小距离上限相对于根体素边长的比例，取值在 (0, 0.5]。0.5 m 根体素对应 0.125 m 上限。 |
@@ -92,7 +92,7 @@ bash scripts/run_hilti_frontend.sh lio
 
 ## LIVO 退化恢复
 
-定义好上面的 `run_exp18` 函数后执行 `run_exp18 robust robust_livo:=true`，或用下面的脚本连续运行原推荐配置和[退化恢复配置](../../src/sa_livo/config/hilti_exp18_robust_livo.yaml)。默认启动、`super_lio:=true`、纯 LIO 和已有地图定位保留原行为。显式传入 `lio_only:=true` 时，启动文件会忽略 `robust_livo:=true`。
+定义好上面的 `run_exp18` 函数后执行 `run_exp18 robust robust_livo:=true`，或用下面的脚本连续运行原推荐配置和[退化恢复配置](../../src/yh_livo/config/hilti_exp18_robust_livo.yaml)。默认启动、`super_lio:=true`、纯 LIO 和已有地图定位保留原行为。显式传入 `lio_only:=true` 时，启动文件会忽略 `robust_livo:=true`。
 
 ### 跟踪和入图条件
 
@@ -104,7 +104,7 @@ bash scripts/run_hilti_frontend.sh lio
 ### 复现和评分
 
 ```bash
-out="$PWD/src/sa_livo/Log/exp18_recovery_$(date +%Y%m%d_%H%M%S)"
+out="$PWD/src/yh_livo/Log/exp18_recovery_$(date +%Y%m%d_%H%M%S)"
 OUTPUT_DIR="$out" bash scripts/run_hilti_frontend.sh livo recommended robust
 /usr/bin/python3 -B scripts/compare_hilti_degeneracy.py "$out/recommended" "$out/robust"
 # 无需数据包的评估和启动参数测试

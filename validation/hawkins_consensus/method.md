@@ -23,7 +23,7 @@ export PYTHONPATH="$PWD/scripts:$PYTHONPATH" OPENBLAS_NUM_THREADS=1 OMP_NUM_THRE
 d=validation/hawkins_consensus
 v=validation/hawkins_v2
 batch="$PWD/$d/runs/confirmed"
-(cd build/sa_livo && ctest -j2 -V --output-on-failure)
+(cd build/yh_livo && ctest -j2 -V --output-on-failure)
 for name in test_score_runs test_online_probe test_refined
 do
   /usr/bin/python3 -B "$v/$name.py" -v

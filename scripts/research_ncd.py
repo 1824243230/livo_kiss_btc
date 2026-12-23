@@ -17,8 +17,8 @@ import evaluate_ncd as baseline
 import ncd_common as c
 
 OFFSETS = (20, 65, 110, 155)
-BIN = baseline.ROOT / 'devel/lib/sa_livo'
-PACKAGE = baseline.ROOT / 'src/sa_livo'
+BIN = baseline.ROOT / 'devel/lib/yh_livo'
+PACKAGE = baseline.ROOT / 'src/yh_livo'
 
 
 def bind(run, output, stage):
@@ -62,7 +62,7 @@ def capture_files(folder):
 def collect(output, manifest, kind):
     folder = output/kind
     c.new_dir(folder)
-    cmd = ['roslaunch','sa_livo','ncd_research.launch','bag:='+manifest['sequences'][kind]['bag'],
+    cmd = ['roslaunch','yh_livo','ncd_research.launch','bag:='+manifest['sequences'][kind]['bag'],
            'output:='+str(folder),'ablation:='+str(kind=='easy').lower()]
     expected = manifest['effective']['on']
     switches = {'/laserMapping/common/direct_bag_path','/laserMapping/evaluation/output_dir',

@@ -2,22 +2,22 @@
 
 ROS 1 Noetic 多传感器里程计、回环建图和固定地图重定位工作区。SA-LIVO 融合激光雷达、IMU 和相机，BTC 检索候选地点，KISS-Matcher 做全局粗配准，small_gicp 精配准后再用独立扫描复核。
 
-[开发指南](docs/development.md) · [主包源码](src/sa_livo/src/) · [实验与结果索引](validation/README.md) · [系统规格](openspec/specs/)
+[数据集与传感器配置](src/yh_livo/config/README.md) · [开发指南](docs/development.md) · [主包源码](src/yh_livo/src/) · [实验与结果索引](validation/README.md) · [系统规格](openspec/specs/)
 
 ## 前端设计
 
 | 环节 | 实现思路 | 源码 |
 | --- | --- | --- |
-| 运动补偿 | 按 IMU 读数积分得到运动轨迹，结合雷达与 IMU 的外参，逐点补偿采集时刻与更新时刻之间的旋转和平移。 | [IMU_Processing.cpp](src/sa_livo/src/frontend/IMU_Processing.cpp) |
-| 采样策略 | 默认使用体素内点的质心。开启 `closest_to_center_en` 后，可保留距体素中心最近的真实回波及其原始字段。 | [scan_voxel_grid.h](src/sa_livo/include/scan_voxel_grid.h) |
-| 数据关联 | 本格匹配失败后可按距离搜索最多 7 个邻格。首次位姿修正后，可对跨格、残差超限等受影响的点做一次选择性重关联。 | [voxel_map.cpp](src/sa_livo/src/frontend/voxel_map.cpp) |
-| 初始化 | 用 IMU 样本估计重力方向。可选静止窗口同时估计陀螺仪偏置。建图初期几何约束不足时，使用临时地图提供匹配参考。 | [IMU 初始化](src/sa_livo/src/frontend/IMU_Processing.cpp) · [建图启动](src/sa_livo/src/mapper/LIVMapper.cpp) |
+| 运动补偿 | 按 IMU 读数积分得到运动轨迹，结合雷达与 IMU 的外参，逐点补偿采集时刻与更新时刻之间的旋转和平移。 | [IMU_Processing.cpp](src/yh_livo/src/frontend/IMU_Processing.cpp) |
+| 采样策略 | 默认使用体素内点的质心。开启 `closest_to_center_en` 后，可保留距体素中心最近的真实回波及其原始字段。 | [scan_voxel_grid.h](src/yh_livo/include/scan_voxel_grid.h) |
+| 数据关联 | 本格匹配失败后可按距离搜索最多 7 个邻格。首次位姿修正后，可对跨格、残差超限等受影响的点做一次选择性重关联。 | [voxel_map.cpp](src/yh_livo/src/frontend/voxel_map.cpp) |
+| 初始化 | 用 IMU 样本估计重力方向。可选静止窗口同时估计陀螺仪偏置。建图初期几何约束不足时，使用临时地图提供匹配参考。 | [IMU 初始化](src/yh_livo/src/frontend/IMU_Processing.cpp) · [建图启动](src/yh_livo/src/mapper/LIVMapper.cpp) |
 
 **退化恢复**采用独立雷达扫描交叉确认。Hilti 的 `robust_livo:=true` 配置保留质心采样，开启有序邻格搜索，关闭选择性重关联。入图受阻时，系统在 200 ms 内检查两组互不重叠的扫描，同时核对联合估计和雷达自身的方向约束。通过检查的当前切片仍需满足常规入图条件。具体配置和适用范围见 [Hilti 对照实验](docs/experiments/hilti.md)。
 
 ## 构建与测试
 
-在仓库根目录执行。默认使用 GCC 9、系统 Python 3 和 Release 构建。需要 ROS Noetic、PCL、OpenCV、Eigen、Sophus 1.22.10、Ceres 2.1.0、small_gicp 和 KISS-Matcher 的依赖。Livox 硬件驱动需要 Livox SDK2，Velodyne 解码工具需要 velodyne_pointcloud。详见[构建脚本](scripts/build_ros1.sh)和[主包依赖](src/sa_livo/CMakeLists.txt)。脚本默认在 `.deps/install` 下查找 Sophus。
+在仓库根目录执行。默认使用 GCC 9、系统 Python 3 和 Release 构建。需要 ROS Noetic、PCL、OpenCV、Eigen、Sophus 1.22.10、Ceres 2.1.0、small_gicp 和 KISS-Matcher 的依赖。Livox 硬件驱动需要 Livox SDK2，Velodyne 解码工具需要 velodyne_pointcloud。详见[构建脚本](scripts/build_ros1.sh)和[主包依赖](src/yh_livo/CMakeLists.txt)。脚本默认在 `.deps/install` 下查找 Sophus。
 
 ```bash
 ./build.sh
@@ -32,9 +32,10 @@ source devel/setup.bash
 
 | 任务 | 运行说明 | 关键入口 |
 | --- | --- | --- |
-| Hilti exp18 走廊退化与入图连续性 | [参数和对照结果](docs/experiments/hilti.md) | [hilti_exp18.launch](src/sa_livo/launch/hilti_exp18.launch) |
-| NCD Quad-Easy 建图与 Medium 冷启动 | [快速入门](docs/experiments/ncd.md) · [验收方案](docs/experiments/ncd-protocol.md) | [ncd.launch](src/sa_livo/launch/ncd.launch) |
-| Hawkins 长走廊建图和重定位 | [数据准备与结论](docs/experiments/hawkins.md) | [hawkins_corridor.launch](src/sa_livo/launch/hawkins_corridor.launch) |
+| Hilti exp18 走廊退化与入图连续性 | [参数和对照结果](docs/experiments/hilti.md) | [hilti_exp18.launch](src/yh_livo/launch/hilti_exp18.launch) |
+| Batch-LIO 思路在联合前端的验证 | [Hilti 和 NCD 的精度、耗时与复跑步骤](validation/batch_frontend_20261223/README.md) | [配置](src/yh_livo/config/batch/) · [对照脚本](scripts/benchmark_batch_frontend.py) |
+| NCD Quad-Easy 建图与 Medium 冷启动 | [快速入门](docs/experiments/ncd.md) · [验收方案](docs/experiments/ncd-protocol.md) | [ncd.launch](src/yh_livo/launch/ncd.launch) |
+| Hawkins 长走廊建图和重定位 | [数据准备与结论](docs/experiments/hawkins.md) | [hawkins_corridor.launch](src/yh_livo/launch/hawkins_corridor.launch) |
 
 已有 Hilti exp18 数据时，可直接运行两组前端对照。脚本按原始时间戳读包，关闭回环并分别保存轨迹、观测、启动参数和日志。
 
@@ -49,12 +50,12 @@ OUTPUT_DIR="$PWD/outputs/hilti_$(date +%Y%m%d_%H%M%S)" \
 
 | 目录 | 内容 |
 | --- | --- |
-| [src/sa_livo/](src/sa_livo/) | 主包的实现、公开头文件、ROS 消息、配置、启动文件和测试 |
+| [src/yh_livo/](src/yh_livo/) | 主包的实现、公开头文件、ROS 消息、配置、启动文件和测试 |
 | [src/](src/) 下其他包 | BTC、KISS-Matcher、Livox 驱动和视觉工具库 |
 | [scripts/](scripts/README.md) | 构建、回放、数据检查和评分入口 |
 | [docs/](docs/development.md) · [openspec/](openspec/) | 开发指南、实验方法、系统规格和变更归档 |
-| `data/` · `dataset/` · [bag/](bag/) | 本地数据、指向 `data/` 的兼容链接及 Hawkins 配套资料 |
-| `outputs/` · `src/sa_livo/Log/` | 指定的实验输出及节点默认日志，均由 Git 忽略 |
+| `data/` · `dataset/` | 本地数据与标定文件，`dataset/` 指向 `data/` |
+| `outputs/` · `src/yh_livo/Log/` | 指定的实验输出及节点默认日志，均由 Git 忽略 |
 | [validation/](validation/README.md) | 按实验批次保留的报告、验证脚本和证据清单 |
 
 ## 复现实验所需文件

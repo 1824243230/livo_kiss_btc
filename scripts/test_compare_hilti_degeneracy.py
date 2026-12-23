@@ -110,11 +110,11 @@ class DegeneracyTest(unittest.TestCase):
         env = dict(os.environ, ROS_PACKAGE_PATH=f"{src}:{os.environ.get('ROS_PACKAGE_PATH', '')}")
 
         def params(*args):
-            cmd = ['roslaunch', '--dump-params', 'sa_livo', 'hilti_exp18.launch',
+            cmd = ['roslaunch', '--dump-params', 'yh_livo', 'hilti_exp18.launch',
                    'output_dir:=/tmp/hilti-parameter-dump', *args]
             return yaml.safe_load(subprocess.check_output(cmd, env=env))
 
-        custom = f"frontend_profile_file:={src}/sa_livo/config/hilti_exp18_visual.yaml"
+        custom = f"frontend_profile_file:={src}/yh_livo/config/hilti_exp18_visual.yaml"
         self.assertEqual(params(), params('lio_only:=true'))
         for extra in ([], ['enhanced:=true'], ['super_lio:=true'], [custom]):
             with self.subTest(extra=extra):
@@ -126,6 +126,12 @@ class DegeneracyTest(unittest.TestCase):
         self.assertGreater(joint['/laserMapping/saif/scan_recovery_min_gate'], 0)
         self.assertGreater(joint['/laserMapping/sa_vio/reference_age_s'], 0)
         self.assertTrue(joint['/laserMapping/sa_vio/adaptive_noise_en'])
+        overlay = src / 'yh_livo/config/batch/optimized.yaml'
+        optimized = params('robust_livo:=true', f'batch_profile_file:={overlay}')
+        expected = dict(joint)
+        for key, value in yaml.safe_load(overlay.read_text())['lio'].items():
+            expected[f'/laserMapping/lio/{key}'] = value
+        self.assertEqual(optimized, expected)
         self.assertFalse(params('super_lio:=true')['/laserMapping/sa_vio/adaptive_noise_en'])
         self.assertFalse(params('robust_livo:=true', custom)['/laserMapping/saif/observability_en'])
 

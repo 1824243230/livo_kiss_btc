@@ -4,6 +4,8 @@
 
 ## Hilti 与 Newer College
 
+[2026-12-23 Batch-LIO 前端对照](batch_frontend_20261223/README.md)记录了运行时优化的逐帧一致性、分位耗时，以及 IMU 积分、时间分组、残差降权和稀疏补匹配的独立实验。
+
 [2026-12-17 前端验证](dataset_20261217_1057/README.md)覆盖 Hilti exp18、Quad-Easy 和 Quad-Medium，共 14 次回放。可按需查看[交互报告](dataset_20261217_1057/report.html)、[指标 CSV](dataset_20261217_1057/analysis/summary.csv)、[组间差值](dataset_20261217_1057/analysis/changes.csv)和[运行环境](dataset_20261217_1057/provenance/)。
 
 本地完整批次含 `runs/` 和 `experiment.zip`，二者不进入 Git。完整文件都在本机时可从仓库根目录核对摘要。

@@ -13,11 +13,11 @@ export ROS_HOME="$PWD/.ros" ROS_IP=127.0.0.1 OPENBLAS_NUM_THREADS=1 OMP_NUM_THRE
 source /opt/ros/noetic/setup.bash
 source devel/setup.bash
 export LD_LIBRARY_PATH="$PWD/.deps/install/lib:$LD_LIBRARY_PATH"
-bin="$PWD/devel/lib/sa_livo"
-src="$PWD/bag/SubT_MRS_Hawkins_Long_Corridor_RC/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag"
+bin="$PWD/devel/lib/yh_livo"
+src="$PWD/dataset/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag"
 cd "$out"
 /usr/bin/python3 prepare.py
-"$bin/decode_velodyne_bag" "$src" input/decoded.bag /opt/ros/noetic/share/velodyne_pointcloud/params/VLP16db.yaml --images >decode.log 2>&1
+"$bin/decode_velodyne_bag" "$src" input/decoded.bag "$(rospack find velodyne_pointcloud)/params/VLP16db.yaml" --images >decode.log 2>&1
 "$bin/rectify_mei_bag" input/decoded.bag input/livo.bag rectify.yaml >rectify.log 2>&1
 /usr/bin/python3 check_starts.py
 /usr/bin/python3 slice.py
