@@ -134,12 +134,14 @@ POINT_CLOUD_REGISTER_POINT_STRUCT(Pandar128_ros::Point,
 /*****************/
 
 namespace sa_localization {struct IndependentEcho;}
+#include "recovery_inputs.h"
 class Preprocess
 {
 public:
   //   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
   Preprocess();
+  yh_livo::RecoveryInputs *recovery_inputs=nullptr;
   ~Preprocess();
 
   void process(const livox_ros_driver2::CustomMsg::ConstPtr &msg, PointCloudXYZI::Ptr &pcl_out);

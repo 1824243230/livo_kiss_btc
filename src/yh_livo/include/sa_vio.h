@@ -170,7 +170,10 @@ public:
     used_points_.clear();
   }
 
+  bool corridor_quality=false;
+  bool corridorPatch(const cv::Mat&,const V2D&) const;
   struct LocalStats {
+    int ambiguous=0;
     int visibility=0, texture=0, photometric=0, geometry=0, duplicate=0, blocks=0;
     uint64_t support_hash=14695981039346656037ULL;
   };
@@ -204,6 +207,10 @@ public:
   const M3D &Rci() const { return Rci_; }
   const V3D &Pci() const { return Pci_; }
   const cv::Mat &currentGray() const { return img_gray_; }
+  // Read-only recovery inputs at currentGray() resolution. Intrinsics are
+  // fx, fy, cx, cy, or all zero for an unsupported camera model.
+  std::array<double,4> recoveryCamera() const;
+  cv::Mat recoveryMask(const cv::Mat &image, const StatesGroup &x) const;
   // Bilinear BGR sampling for colored map publishing (returns BGR as RGB order)
   V3F getInterpolatedPixelForViz(const cv::Mat &img, const V2D &pc) const;
 

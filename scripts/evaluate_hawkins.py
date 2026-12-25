@@ -32,13 +32,16 @@ def rms(errors):
     return np.sqrt(np.mean(errors**2))
 
 
-def score(reference, trajectory):
+def score(reference, trajectory, lio=False):
     times, xyz, rotations = trajectory
     stamps, ref, attitude = reference
     keep = (stamps >= times[0]) & (stamps <= times[-1])
-    if (len(times) != 2756 or len(stamps) != 1385 or keep.sum() != 1366 or
+    # Scan-end LIO and image-timed LIVO have distinct clocks. Require
+    # complete coverage for the requested mode, even for an individual file.
+    count, matches = (2735, 1367) if lio else (2756, 1366)
+    if (len(times) != count or len(stamps) != 1385 or keep.sum() != matches or
             np.diff(times).max() > 200000000):
-        raise ValueError('Expected a full RC2 replay (2756 poses, 1366/1385 reference samples, no gaps)')
+        raise ValueError(f'Expected a full RC2 replay ({count} poses, {matches}/1385 reference samples, no gaps)')
     t = (times - times[0]) * 1.e-9
     query = (stamps[keep] - times[0]) * 1.e-9
     measured = np.column_stack([np.interp(query, t, column) for column in xyz.T])
@@ -59,16 +62,32 @@ def score(reference, trajectory):
         relative = orientation[:-k].inv().apply(measured[k:] - measured[:-k])
         return rms(np.linalg.norm(relative - target, axis=1))
 
+    # Project the 20 s relative error onto the reference chord. Report
+    # both corridor traversals separately, retaining all windows >= 5 m.
+    def longitudinal(start, end):
+        elapsed = (stamps[keep] - stamps[0]) * 1.e-9
+        chord = ref[99:] - ref[:-99]
+        distance = np.linalg.norm(chord, axis=1)
+        selected = (elapsed[:-99] >= start) & (elapsed[99:] <= end) & (distance >= 5.)
+        if not selected.any():
+            raise ValueError('No moving windows in corridor interval')
+        body = orientation[:-99].inv().apply(measured[99:] - measured[:-99])
+        residual = attitude[:-99].apply(body) - chord
+        along = np.sum(residual[selected] * chord[selected], axis=1) / distance[selected]
+        return rms(along)
+
     return dict(poses=len(times), matched=len(query), ate_rmse_m=rms(errors),
                 ate_p95_m=np.percentile(errors, 95), ate_max_m=errors.max(),
                 rot_rmse_deg=np.rad2deg(rms(np.linalg.norm(rotation_errors, axis=1))),
-                rpe1_rmse_m=rpe(5, 1), rpe20_rmse_m=rpe(99, 20))
+                rpe1_rmse_m=rpe(5, 1), rpe20_rmse_m=rpe(99, 20),
+                ax_95=longitudinal(95, 125), ax_150=longitudinal(150, 185))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('trajectory', type=Path, nargs='+', help='TUM world-from-IMU poses in seconds')
     parser.add_argument('--reference', type=Path, default=REFERENCE, help='RC2 reference CSV, nanoseconds')
+    parser.add_argument('--lio', action='store_true', help='Require the full RC2 LiDAR-only update clock')
     args = parser.parse_args()
     reference = load(args.reference, reference=True)
     clock, rows = None, []
@@ -77,7 +96,7 @@ def main():
         if clock is not None and not np.array_equal(clock, pose[0]):
             parser.error(f'{path}: trajectory timestamps differ from the first input')
         clock = pose[0]
-        rows.append(dict(tum=str(path), **score(reference, pose)))
+        rows.append(dict(tum=str(path), **score(reference, pose, args.lio)))
     writer = csv.DictWriter(sys.stdout, fieldnames=rows[0].keys())
     writer.writeheader()
     writer.writerows(rows)

@@ -16,6 +16,7 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 
 #include "voxel_map.h"
 #include "sparse_plane_match.h"
+#include "surface_information.h"
 #include "ros_params.h"
 #include "saif.h"
 #include <algorithm>
@@ -166,6 +167,9 @@ void loadVoxelConfig(ros::NodeHandle &node, VoxelMapConfig &voxel_config)
   if (!(voxel_config.min_plane_spread_ratio_>=0. && voxel_config.min_plane_spread_ratio_<=1.) ||
       (voxel_config.min_plane_spread_ratio_>0. && !voxel_config.adaptive_support_en_))
     throw std::invalid_argument("lio/min_plane_spread_ratio must be in [0,1] and requires adaptive support when positive");
+  readRosParam<double>(node, "lio/grazing_noise_m", voxel_config.grazing_noise_m_, 0.);
+  if (!std::isfinite(voxel_config.grazing_noise_m_) || voxel_config.grazing_noise_m_ < 0.)
+    throw std::invalid_argument("lio/grazing_noise_m must be finite and non-negative");
   readRosParam<int>(node, "lio/n_pca", voxel_config.adaptive_n_pca_, 25);
   readRosParam<double>(node, "lio/shell_aggregate_cos", voxel_config.shell_aggregate_cos_, 0.8660254);
   readRosParam<double>(node, "lio/sa_scale1_range_gate", voxel_config.sa_scale1_range_gate_, 0.0);
@@ -235,6 +239,8 @@ void loadVoxelConfig(ros::NodeHandle &node, VoxelMapConfig &voxel_config)
   if(!yh_livo::isValidLidarBatchConfig(cfg.batches_) ||
      !(cfg.batch_weak_weight_>0. && cfg.batch_weak_weight_<=1.))
     throw std::invalid_argument("invalid LiDAR batch limits or weight");
+  if (cfg.grazing_noise_m_ > 0. && !cfg.observability_en_)
+    throw std::invalid_argument("lio/grazing_noise_m requires saif/observability_en");
   if((cfg.adaptive_batches_en_ || cfg.batch_cauchy_en_ || cfg.sparse_plane_en_ ||
       cfg.compact_support_en_) && !cfg.observability_en_)
     throw std::invalid_argument("batch weighting, compact support and sparse planes require saif/observability_en");
@@ -1102,7 +1108,7 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
       }
     }
     InfoForm6 LambdaL;
-    PlaneSupport6 support(config_setting_.compact_support_en_ ? N : 0);
+    PlaneSupport6 support((config_setting_.compact_support_en_ || corridor_geometry_.enabled()) ? N : 0);
     int survivors = 0;
     if (record_constraint_support_) {
       normal_counts_.setZero();
@@ -1163,6 +1169,19 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
     if(iter==0 && directional && refine &&
        (config_setting_.adaptive_batches_en_ || config_setting_.batch_cauchy_en_))
       prepareBatchWeights(matched_indices,state_propagat,marginal);
+    // This snapshot precedes innovation filtering and visual mixing. Rebuild
+    // on a new association version, never commit hysteresis during a retry.
+    if(directional && corridor_geometry_.enabled() && (rematch_all || retry)) {
+      auto& scene=corridor_geometry_;
+      scene.restart();
+      const M3D local=extR_.transpose()*state_propagat.rot_end.transpose();
+      for(int i:matched_indices) {
+        const auto& cp=plane_cache_[i];
+        if(cp.sigma2>0. && std::isfinite(cp.sigma2))
+          scene.add(i,pv_list_[i].point_b,local*cp.normal,cp.h);
+      }
+      scene.analyse();
+    }
     const size_t debug_start = dbg_sig2s.size();
     for(int i:matched_indices) {
       const auto& cp=plane_cache_[i];
@@ -1173,8 +1192,16 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
 
       // χ² innovation gate: r²/σ² > τL rejects outliers
       if (directional) {
-        if (!support.add(i,pv.point_w,cp.h,r,sigma2,marginal,tau_L,
-                         batch_weights_.empty()?1.:batch_weights_[i],batch_stats_.cauchy_scale)) continue;
+        double weight=batch_weights_.empty()?1.:batch_weights_[i];
+        if (refine && config_setting_.grazing_noise_m_>0.) {
+          // Use the ray from the laser origin at the propagated pose. The
+          // lever arm cancels. Change the likelihood after the original
+          // innovation test, without widening the association or chi2 gate.
+          const V3D ray=state_propagat.rot_end*(extR_*pv.point_b);
+          weight*=yh_livo::surfaceWeight(ray,cp.normal,sigma2,config_setting_.grazing_noise_m_,
+                                        vis_info && !config_setting_.force_lio_only_en_);
+        }
+        if (!support.add(i,pv.point_w,cp.h,r,sigma2,marginal,tau_L,weight,batch_stats_.cauchy_scale)) continue;
       } else if (r * r / sigma2 > tau_L) continue;
       ++survivors;
       if (record_constraint_support_) {
@@ -1226,6 +1253,12 @@ void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const In
         dbg_rs.resize(debug_start);
         --iter;
         continue;
+      }
+      if(corridor_geometry_.project()) {
+        Eigen::Matrix<double,6,6> B=corridor_geometry_.result.B;
+        if(corridor_geometry_.control()) B.setIdentity();
+        if(support.project(B,marginal,delta0.head<6>())) LambdaL=support.combined(variance);
+        else corridor_geometry_.fallback=true;
       }
     }
     final_survivors = survivors;

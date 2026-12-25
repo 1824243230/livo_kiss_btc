@@ -73,8 +73,26 @@ void LIVMapper::recordRejectedFrame(const std::string& reason)
 
 void LIVMapper::publishGyroHeading(double stamp, const Eigen::Isometry3d& pose)
 {
-  Eigen::Isometry3d corrected;
+  Eigen::Isometry3d corrected, refined;
   const bool ok=gyro_heading_.update(stamp,pose,heading_samples_,corrected);
+  if(ok && inertial_tau_s_>0. &&
+     !inertial_offset_.update(stamp,corrected,_state.bias_a,heading_samples_,G_m_s2,
+                              p_imu->IMU_mean_acc_norm,inertial_tau_s_,refined)) {
+    ROS_ERROR_STREAM("Inertial offset output stopped at " << std::setprecision(15) << stamp
+                     << ". Check samples, scale and pose continuity. Gyro heading continues.");
+    inertial_tau_s_=0.;
+  }
+  // Keep the legacy inertial comparison and its time constant independent.
+  // Only this output uses spatial history. Never feed it back into the map.
+  Eigen::Isometry3d candidate, corridor_pose;
+  if(ok && corridor_tau_s_>0. &&
+     (!corridor_offset_.update(stamp,corrected,_state.bias_a,heading_samples_,G_m_s2,
+                               p_imu->IMU_mean_acc_norm,corridor_tau_s_,candidate) ||
+      !corridor_field_.update(pose,candidate,corridor_pose))) {
+    ROS_ERROR_STREAM("Corridor pose stopped at " << std::setprecision(15) << stamp
+                     << ". Check IMU continuity and pose validity.");
+    corridor_tau_s_=0.;
+  }
   heading_samples_.clear();
   if(!ok) {
     gyro_heading_en_=false;
@@ -90,24 +108,29 @@ void LIVMapper::publishGyroHeading(double stamp, const Eigen::Isometry3d& pose)
     ROS_WARN("Gyro heading output stopped after IMU discontinuity");
     return;
   }
-  if(heading_stream_.is_open()) {
-    sa_loop::writePose(heading_stream_,stamp,corrected);
-    if(!heading_stream_) {
-      ROS_ERROR("Gyro trajectory write failed, closing the auxiliary file");
-      heading_stream_.close();
+  const auto publish = [&](const Eigen::Isometry3d& estimate, std::ofstream& stream,
+                           const ros::Publisher& publisher, const char* suffix) {
+    if(stream.is_open()) {
+      sa_loop::writePose(stream,stamp,estimate);
+      if(!stream) {
+        ROS_ERROR_STREAM("Failed to write trajectory " << suffix);
+        stream.close();
+      }
     }
-  }
-  if(heading_pub_) {
+    if(!publisher) return;
     geometry_msgs::PoseStamped msg;
     msg.header.stamp=measurementStamp();
-    msg.header.frame_id=world_frame_+"_gyro_heading";
-    const Eigen::Quaterniond q(corrected.linear());
+    msg.header.frame_id=world_frame_+suffix;
+    const Eigen::Quaterniond q(estimate.linear());
     auto& p=msg.pose.position;
-    p.x=corrected.translation().x(); p.y=corrected.translation().y(); p.z=corrected.translation().z();
+    p.x=estimate.translation().x(); p.y=estimate.translation().y(); p.z=estimate.translation().z();
     auto& rot=msg.pose.orientation;
     rot.x=q.x(); rot.y=q.y(); rot.z=q.z(); rot.w=q.w();
-    heading_pub_.publish(msg);
-  }
+    publisher.publish(msg);
+  };
+  publish(corrected,heading_stream_,heading_pub_,"_gyro_heading");
+  if(inertial_tau_s_>0.) publish(refined,inertial_stream_,inertial_pub_,"_inertial_offset");
+  if(corridor_tau_s_>0.) publish(corridor_pose,corridor_pose_stream_,corridor_pose_pub_,"_corridor");
 }
 
 void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double elapsed_ms)

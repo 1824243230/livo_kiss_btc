@@ -21,6 +21,7 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 #include <fstream>
 #include <functional>
 #include "common_lib.h"
+#include "recovery_inputs.h"
 #include <condition_variable>
 #include <atomic>
 #include <mutex>
@@ -37,6 +38,11 @@ public:
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
   ImuProcess();
+  // Paired auxiliary data are owned only by this propagation attempt.
+  int64_t corridor_start_ns=0;
+  std::vector<yh_livo::RecoveryEcho> *recovery_echoes=nullptr;
+  Eigen::MatrixXd recovery_transition;
+  double propagationStart() const { return last_prop_end_time; }
   ~ImuProcess();
 
   void Reset();

@@ -21,6 +21,8 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 #include <openssl/sha.h>
 #include <ros/serialization.h>
 #include <rosbag/bag.h>
+#include "corridor_recovery.h"
+#include "corridor_lio.h"
 #include <rosbag/view.h>
 #include <boost/make_shared.hpp>
 #include <filesystem>
@@ -110,8 +112,17 @@ LIVMapper::LIVMapper(const ros::NodeHandle &nh, const ros::NodeHandle &pnh)
   initializeComponents(this->node);
   initializeLocalization();
   initializeLoopClosure();
+  initializeCorridor(voxel_config);
+  initializeRecovery(voxel_config);
   readRosParam<bool>(this->node, "gyro_heading/enabled", gyro_heading_en_, false);
+  readRosParam<double>(this->node, "gyro_heading/corridor_tau_s", corridor_tau_s_, 0.);
+  if(!std::isfinite(corridor_tau_s_) || corridor_tau_s_<0. ||
+     (corridor_tau_s_>0. && !gyro_heading_en_))
+    throw std::invalid_argument("corridor_tau_s must be finite and nonnegative and requires gyro heading when enabled");
   if(gyro_heading_en_) {
+    readRosParam<double>(this->node, "gyro_heading/inertial_tau_s", inertial_tau_s_, 0.);
+    if(!std::isfinite(inertial_tau_s_) || inertial_tau_s_<0.)
+      throw std::invalid_argument("gyro_heading/inertial_tau_s must be finite and nonnegative");
     if(!gravity_align_en || !imu_en || slam_mode_!=LIVO || localization_ || use_dual_event_ ||
        use_baseline_vio_frontend_ || lag_smooth_>0 || sa_ba_en_)
       throw std::invalid_argument("gyro_heading requires gravity-aligned single-joint LIVO mapping");
@@ -120,6 +131,18 @@ LIVMapper::LIVMapper(const ros::NodeHandle &nh, const ros::NodeHandle &pnh)
       if(std::filesystem::exists(file)) throw std::runtime_error("Gyro trajectory already exists");
       heading_stream_.open(file);
       if(!heading_stream_) throw std::runtime_error("Cannot open gyro trajectory");
+      if(corridor_tau_s_>0.) {
+        const auto path=evaluation_output_dir_+"/corridor_trajectory.tum";
+        if(std::filesystem::exists(path)) throw std::runtime_error("Corridor trajectory already exists");
+        corridor_pose_stream_.open(path);
+        if(!corridor_pose_stream_) throw std::runtime_error("Cannot open corridor trajectory");
+      }
+      if(inertial_tau_s_>0.) {
+        const auto path=evaluation_output_dir_+"/inertial_trajectory.tum";
+        if(std::filesystem::exists(path)) throw std::runtime_error("Inertial trajectory already exists");
+        inertial_stream_.open(path);
+        if(!inertial_stream_) throw std::runtime_error("Cannot open inertial trajectory");
+      }
     }
   }
   readRosParam<bool>(this->node, "evaluation/accuracy_trace", accuracy_trace_, false);
@@ -161,6 +184,10 @@ LIVMapper::LIVMapper(const ros::NodeHandle &nh, const ros::NodeHandle &pnh)
 }
 
 LIVMapper::~LIVMapper() {
+  if(corridor_ || recovery_) {
+    p_pre->recovery_inputs=nullptr;
+    p_imu->recovery_echoes=nullptr;
+  }
   // Finish image verification before destroying the owner of the camera model.
   localization_.reset();
 }
@@ -497,6 +524,8 @@ void LIVMapper::initializeFiles()
 void LIVMapper::initializeSubscribersAndPublishers()
 {
   if(gyro_heading_en_) heading_pub_=nh.advertise<geometry_msgs::PoseStamped>("gyro_heading/pose", 20);
+  if(corridor_tau_s_>0.) corridor_pose_pub_=nh.advertise<geometry_msgs::PoseStamped>("corridor/pose", 20);
+  if(inertial_tau_s_>0.) inertial_pub_=nh.advertise<geometry_msgs::PoseStamped>("inertial_offset/pose", 20);
   image_transport::ImageTransport it(nh);
   if (direct_bag_path_.empty())
   {
@@ -662,6 +691,8 @@ ImuProcess::Result LIVMapper::processImu()
            !localization_clock_reset_ && !localization_buffer_overrun_;
   };
   if (!valid_event()) return ImuProcess::Result::Rejected;
+  if(corridor_) prepareCorridor();
+  if(recovery_) prepareRecovery();
   lock.unlock();
 
   const auto result = p_imu->Process2(LidarMeasures, _state, feats_undistort, [&] {
@@ -670,6 +701,8 @@ ImuProcess::Result LIVMapper::processImu()
   });
   if (!lock.owns_lock()) lock.lock();
   if (!valid_event()) return ImuProcess::Result::Rejected;
+  if(corridor_ && result!=ImuProcess::Result::Propagated) corridor_->reset();
+  if(recovery_ && result!=ImuProcess::Result::Propagated) recovery_->reset();
   if (result == ImuProcess::Result::Rejected) {
     revokeImuLocked("inertial propagation rejected");
     return result;
@@ -1031,7 +1064,7 @@ void LIVMapper::handleVIO()
             : 0.0;
     const bool vision_on =
         (sa_vio_cfg.visual_start_s <= 0.0) || (vio_rel >= sa_vio_cfg.visual_start_s);
-    if (vision_on)
+    if (vision_on && !(corridor_ && corridor_->mode.zero_visual))
     {
       sa_vio->buildVisualInfoForm(img_cur, _state, LambdaV, q, LidarMeasures.measures.back().vio_time);
       // Dual-camera visual fusion (SA extension): sum the second camera's
@@ -1079,7 +1112,10 @@ void LIVMapper::handleVIO()
     }
     const V3D att_prop0 = dump_attitude_en_ ? RotMtoEuler(state_propagat.rot_end) : V3D::Zero();
     if (accuracy_zero_visual_) { LambdaV.Lambda.setZero(); LambdaV.b.setZero(); q = 0.; }
+    if(corridor_) gateCorridorVision(LambdaV,q);
     estimateJoint(&LambdaV,q);
+    if(corridor_) solveCorridor();
+    if(recovery_) solveRecovery(accuracy_zero_visual_ || LambdaV.Lambda.isZero() ? 0. : q);
     if (accuracy_trace_) {
       const auto &s = voxelmap_manager->state_;
       accuracy_state_ << std::setprecision(17) << LidarMeasures.measures.back().vio_time;
@@ -1151,11 +1187,15 @@ void LIVMapper::handleVIO()
   }
 
   if (!commitEstimate()) {
+    if(corridor_) finishCorridor(false);
+    if(recovery_) finishRecovery(false);
     const auto& why=voxelmap_manager->rejection_reason_;
     recordRejectedFrame(why.empty()?"commit_failed":why);
     return;
   }
-  updateVisualTracking(q,LidarMeasures.last_lio_update_time);
+  if(recovery_) recovery_->committed=ros::SteadyTime::now().toNSec();
+  if(corridor_) corridor_->committed=ros::SteadyTime::now().toNSec();
+  if(!corridor_ || !corridor_->mode.zero_visual) updateVisualTracking(q,LidarMeasures.last_lio_update_time);
   if (!checkLocalizationQuality(true)) {
     recordRejectedFrame("localization_quality");
     return;
@@ -1371,7 +1411,8 @@ void LIVMapper::handleVIO()
            map_planes.size(), map_anchor_pv.size());
     visual_pv = &map_anchor_pv;
   }
-  sa_vio->advanceWindow(img_cur, _state, *visual_pv, LidarMeasures.measures.back().vio_time);
+  if(!corridor_ || corridor_->mode.mode=="shadow" || (!corridor_->mode.zero_visual && !voxelmap_manager->map_update_blocked_ && voxelmap_manager->lastUpdateSucceeded()))
+    sa_vio->advanceWindow(img_cur, _state, *visual_pv, LidarMeasures.measures.back().vio_time);
   sa_vio->printStatus();
   if (sa_vio2 && !img2_cur_.empty())
   {
@@ -1499,6 +1540,8 @@ void LIVMapper::handleVIO()
   fout_out << std::setw(20) << LidarMeasures.last_lio_update_time - _first_lidar_time << " " << euler_cur.transpose() * 57.3 << " "
             << _state.pos_end.transpose() << " " << _state.vel_end.transpose() << " " << _state.bias_g.transpose() << " "
             << _state.bias_a.transpose() << " " << V3D(_state.inv_expo_time, 0, 0).transpose() << " " << feats_undistort->points.size() << std::endl;
+  if(corridor_) finishCorridor(true);
+  if(recovery_) finishRecovery(true);
   recordLivoFrame(LambdaV, q, (omp_get_wtime()-t0)*1000.0);
 }
 
@@ -1811,6 +1854,9 @@ void LIVMapper::run()
         gravity_align_finished = false;
         heading_samples_.clear();
         gyro_heading_=yh_livo::GyroHeading{};
+        inertial_offset_=yh_livo::InertialOffset{};
+        corridor_offset_=yh_livo::InertialOffset{yh_livo::InertialOffset::Profile::Corridor};
+        corridor_field_=yh_livo::CorridorPoseField{};
         is_first_frame = false;
         paired_vio_valid_ = false;
         imu_discontinuous_ = false;
@@ -1924,6 +1970,7 @@ void LIVMapper::run()
   livo_quality_stream_.flush();
   livo_trajectory_stream_.flush();
   if(heading_stream_.is_open()) heading_stream_.flush();
+  if(inertial_stream_.is_open()) inertial_stream_.flush();
   savePCD();
   if (!direct_failed_) {
     flushPoseTrace(true);
@@ -2505,6 +2552,8 @@ void LIVMapper::standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
   if (stamp2Sec(msg->header.stamp) < last_timestamp_lidar)
   {
     ROS_ERROR("lidar loop back, clear buffer");
+    if(corridor_) {corridor_->inputs.clear(); ++corridor_->input_epoch;}
+    if(recovery_) {recovery_->inputs.clear(); ++recovery_->input_epoch;}
     lid_raw_data_buffer.clear();
     lid_header_time_buffer.clear();
     independent_echoes_.clear();
@@ -2514,9 +2563,11 @@ void LIVMapper::standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
   PointCloudXYZI::Ptr ptr(new PointCloudXYZI());
   EchoBuffer evidence;
   const bool split=localization_config_.enabled && localization_config_.direction_check_en;
+  auto* trace=p_pre->recovery_inputs;
+  const auto mark=trace ? trace->checkpoint() : 0;
   p_pre->process(msg,ptr,split ? &evidence.points : nullptr);
   if(localization_config_.enabled) sanitizeLocalizationCloud(*ptr);
-  if(!ptr || ptr->size()<2) { mtx_buffer.unlock(); return; }
+  if(!ptr || ptr->size()<2) { if(trace) { trace->rollback(mark); trace->regular.erase(msg->header.stamp.toNSec()); } mtx_buffer.unlock(); return; }
   if(!localization_config_.enabled && direct_bag_path_.empty() && lid_raw_data_buffer.size()>=size_t(max_lidar_buffer_)) {
     mtx_buffer.unlock();
     throw std::runtime_error("LiDAR input backlog exceeded common/max_lidar_buffer; slow rosbag play or use common/direct_bag_path for lossless replay");
@@ -2530,7 +2581,7 @@ void LIVMapper::standard_pcl_cbk(const sensor_msgs::PointCloud2::ConstPtr &msg)
     evidence.header_ns=msg->header.stamp.toNSec();
     independent_echoes_.emplace(stamp2Sec(msg->header.stamp),std::move(evidence));
   }
-  if(((record_observations_ || collect_scan_ids_) && slam_mode_==LIVO) ||
+  if(((record_observations_ || recovery_ || corridor_ || collect_scan_ids_) && slam_mode_==LIVO) ||
      localization_config_.full_scan_quality_en || localization_config_.async_verify_en) {
     if(lid_header_time_buffer.empty()) scan_source_ns_.clear();
     else scan_source_ns_.erase(scan_source_ns_.begin(),scan_source_ns_.lower_bound(lid_header_time_buffer.front()));
@@ -2712,6 +2763,8 @@ void LIVMapper::queueCameraImage(const ros::Time& stamp, const std::function<cv:
     if (msg_header_time<last_timestamp_img) {
       if(localization_config_.enabled) localization_clock_reset_=true;
       ROS_ERROR("image loop back.");
+      if(corridor_) {corridor_->inputs.clear(); ++corridor_->input_epoch;}
+      if(recovery_) ++recovery_->input_epoch;
       return false;
     }
     if (img_rate_hz>0.0) {
@@ -2817,7 +2870,6 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
 {
   std::unique_lock<std::mutex> buffer_lock(mtx_buffer);
   if (imu_discontinuous_ || localization_clock_reset_ || localization_buffer_overrun_) return false;
-  event_revision_ = propagation_revision_;
   // Complete the image paired with the preceding LIO event before inspecting
   // queues: callbacks may have evicted their front, or EOF may have drained them.
   if(slam_mode_==LIVO && meas.lio_vio_flg==LIO && !meas.measures.empty() &&
@@ -2832,6 +2884,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
     meas.lio_vio_flg=VIO;lidar_pushed=false;
     return true;
   }
+  event_revision_ = propagation_revision_;
   const bool has_tail=slam_mode_==LIVO && !meas.pcl_proc_next->empty() && !img_time_buffer.empty();
   if (lid_raw_data_buffer.empty() && lidar_en && !has_tail) return false;
   bool lidar_only=false;
@@ -3072,7 +3125,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
       meas.pcl_proc_cur->clear();
       const bool full=localization_ && localization_config_.full_scan_quality_en;
       const bool hash_inputs=accuracy_trace_ || record_observations_;
-      const bool trace_sources=hash_inputs || collect_scan_ids_ || full;
+      const bool trace_sources=hash_inputs || collect_scan_ids_ || full || recovery_ || corridor_;
       quality_points_.clear();
       contributing_scans_.clear();
       // The next tail is a subsequence of the old tail followed by new
@@ -3093,7 +3146,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
         if(point.curvature < float((m.lio_time-time_origin)*1000.)) {
           point.curvature+=(time_origin-meas.last_lio_update_time)*1000.;
           meas.pcl_proc_cur->push_back(point);
-          if(full) quality_points_.emplace_back(scan,index);
+          if(full || recovery_ || corridor_) quality_points_.emplace_back(scan,index);
           if(collect_scan_ids_ && (contributing_scans_.empty() || uint64_t(contributing_scans_.back())!=scan))
             contributing_scans_.push_back(scan);
           if(hash_inputs)
@@ -3136,7 +3189,7 @@ bool LIVMapper::sync_packages(LidarMeasureGroup &meas)
         lid_header_time_buffer.pop_front();
       }
 
-      if(full) {
+      if(full || recovery_ || corridor_) {
         // Use the same stable permutation as ImuProcess::UndistortPcl.
         std::vector<size_t> order(quality_points_.size());
         std::iota(order.begin(),order.end(),size_t(0));

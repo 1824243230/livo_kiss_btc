@@ -394,6 +394,7 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
   const double &imu_beg_time = stamp2Sec(v_imu.front()->header.stamp);
   const double &imu_end_time = stamp2Sec(v_imu.back()->header.stamp);
   const double prop_beg_time = last_prop_end_time;
+  if(recovery_echoes) recovery_transition.setIdentity(DIM_STATE,DIM_STATE);
   // printf("[ IMU ] undistort input size: %zu \n", lidar_meas.pcl_proc_cur->points.size());
   // printf("[ IMU ] IMU data sequence size: %zu \n", meas.imu.size());
   // printf("[ IMU ] lidar_scan_index_now: %d \n", lidar_meas.lidar_scan_index_now);
@@ -550,6 +551,7 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
       cov_w.block<3, 3>(10, 10).diagonal() = cov_bias_gyr * dt * dt; // bias gyro covariance
       cov_w.block<3, 3>(13, 13).diagonal() = cov_bias_acc * dt * dt; // bias acc covariance
 
+      if(recovery_echoes) recovery_transition=(F_x*recovery_transition).eval();
       state_inout.cov = F_x * state_inout.cov * F_x.transpose() + cov_w;
       // state_inout.cov.block<18,18>(0,0) = F_x.block<18,18>(0,0) *
       // state_inout.cov.block<18,18>(0,0) * F_x.block<18,18>(0,0).transpose() +
@@ -653,6 +655,7 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
   if (lidar_meas.lio_vio_flg == LIO)
   {
     size_t remaining=pcl_out.size();
+    size_t extra=recovery_echoes ? recovery_echoes->size() : 0;
     M3D extR_Ri(Lid_rot_to_IMU.transpose() * state_inout.rot_end.transpose());
     V3D exrR_extT(Lid_rot_to_IMU.transpose() * Lid_offset_to_IMU);
     for (auto it_kp = IMUpose.end() - 1; it_kp != IMUpose.begin(); it_kp--)
@@ -669,10 +672,7 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
       const V3D omega_start(VEC_FROM_ARRAY(head->gyr));
       const double interval = tail->offset_time - head->offset_time;
 
-      while(remaining>0 && pcl_out[remaining-1].curvature/1000.>=head->offset_time)
-      {
-        auto it_pcl=&pcl_out[--remaining];
-        dt = it_pcl->curvature / double(1000) - head->offset_time;
+      auto deskew=[&](const V3D& P_i,double dt) -> V3D {
         // Integrate the rate only up to this return, preserving the same
         // full-interval rotation used to predict the next IMU pose.
         V3D rate = angvel_avr;
@@ -683,19 +683,22 @@ bool ImuProcess::UndistortPcl(LidarMeasureGroup &lidar_meas, StatesGroup &state_
         M3D R_i(R_imu * Exp(rate, dt));
         V3D T_ei(pos_imu + vel_imu * dt + 0.5 * acc_imu * dt * dt - state_inout.pos_end);
 
-        V3D P_i(it_pcl->x, it_pcl->y, it_pcl->z);
-        // V3D P_compensate = Lid_rot_to_IMU.transpose() *
-        // (state_inout.rot_end.transpose() * (R_i * (Lid_rot_to_IMU * P_i +
-        // Lid_offset_to_IMU) + T_ei) - Lid_offset_to_IMU);
-        V3D P_compensate = (extR_Ri * (R_i * (Lid_rot_to_IMU * P_i + Lid_offset_to_IMU) + T_ei) - exrR_extT);
-
-        /// save Undistorted points and their rotation
-        it_pcl->x = P_compensate(0);
-        it_pcl->y = P_compensate(1);
-        it_pcl->z = P_compensate(2);
-
+        return extR_Ri * (R_i * (Lid_rot_to_IMU * P_i + Lid_offset_to_IMU) + T_ei) - exrR_extT;
+      };
+      while(remaining>0 && pcl_out[remaining-1].curvature/1000.>=head->offset_time) {
+        auto& p=pcl_out[--remaining];
+        const V3D v=deskew({p.x,p.y,p.z},p.curvature/1000.-head->offset_time);
+        p.x=v.x(); p.y=v.y(); p.z=v.z();
+      }
+      while(extra) {
+        auto& e=(*recovery_echoes)[extra-1];
+        const double offset=(e.stamp_ns-(corridor_start_ns ? corridor_start_ns : std::llround(prop_beg_time*1.e9)))*1.e-9;
+        if(offset<head->offset_time) break;
+        e.point=deskew(e.point,offset-head->offset_time);
+        --extra;
       }
     }
+    if(extra) recovery_echoes->clear();
   }
   return true;
 }

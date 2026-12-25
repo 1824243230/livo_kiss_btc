@@ -1,3 +1,8 @@
+#include "recovery_geometry_test.h"
+#include "recovery_window_test.h"
+void RejectAmbiguousPlaneTracks();
+void RecoveryDirectMask();
+#include "recovery_inputs_test.h"
 #include "mapper_fixture.h"
 #include <vikit/pinhole_camera.h>
 #include <random>
@@ -904,9 +909,30 @@ void healthyLegacy() {
   REQUIRE(!manager.lastUpdateSucceeded());
 }
 }
+#include "corridor_geometry_test.h"
+#include "corridor_visual_test.h"
+void MetricStructure();
+void AmbiguousStructure();
+void RepeatableIntensity();
+void IntensityNullControls();
 int main(int argc,char** argv) {
   ros::init(argc,argv,"estimation_result_test",ros::init_options::AnonymousName);
   return test_support::run(argc,argv,{
+    {"MetricStructure",MetricStructure},
+    {"AmbiguousStructure",AmbiguousStructure},
+    {"RepeatableIntensity",RepeatableIntensity},
+    {"IntensityNullControls",IntensityNullControls},
+    {"DarkTextureFallback",DarkTextureFallback},
+    {"IndependentLaserSources",IndependentLaserSources},{"LaserWindowPosterior",LaserWindowPosterior},
+    {"SceneAxesIndependent",SceneAxesIndependent},
+    {"StableAxesAndRelease",StableAxesAndRelease},
+    {"ProjectedLaserOnly",ProjectedLaserOnly},
+    {"ProjectedNoiseAndResidual",ProjectedNoiseAndResidual},
+
+    {"MarginalGainEndWall",MarginalGainEndWall},{"WeakSubspaceInvariance",WeakSubspaceInvariance},
+    {"RejectAmbiguousPlaneTracks",RejectAmbiguousPlaneTracks},{"RecoveryDirectMask",RecoveryDirectMask},
+    {"RetainComplementaryClones",RetainComplementaryClones},{"RecoveryAtomicUpdate",RecoveryAtomicUpdate},
+    {"UniqueEvidenceAcrossFrames",UniqueEvidenceAcrossFrames},
     {"LocalVisualEvidence",LocalVisualEvidence},
     {"PhotometricBaMatchesByTime",PhotometricBaMatchesByTime},
     {"ForcedLioDegeneracyGuard",ForcedLioDegeneracyGuard},

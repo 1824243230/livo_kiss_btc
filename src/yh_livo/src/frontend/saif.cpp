@@ -120,9 +120,29 @@ bool PlaneSupport6::add(size_t source, const Eigen::Vector3d& position_m,
     patch.info.accumulate(h,weight,residual);
   } else {
     order_.emplace_back(key,rows_.size());
-    rows_.push_back({h,weight,residual});
+    rows_.push_back({h,weight,residual,variance});
     variance_=-1.;
   }
+  return true;
+}
+
+// Preserve the original patch membership, innovation and robust weights.
+// Commit only when every projected row is finite, so fallback uses the same prior.
+bool PlaneSupport6::project(const M6& B,const M6& marginal,const V6& delta) {
+  if(projected_ || seen_.empty() || !B.allFinite() || !marginal.allFinite() || !delta.allFinite()) return false;
+  auto next=rows_;
+  for(auto& row:next) {
+    const V6 h=B.transpose()*row.h;
+    const V6 removed=row.h-h;
+    const double extra=removed.dot(marginal*removed);
+    if(!(extra>=-1.e-12) || !std::isfinite(extra)) return false;
+    row.weight*=row.variance/(row.variance+std::max(extra,0.));
+    row.residual-=removed.dot(delta);
+    row.h=h;
+    if(!row.h.allFinite() || !std::isfinite(row.residual) || !std::isfinite(row.weight)) return false;
+  }
+  rows_.swap(next);
+  projected_=true;variance_=-1.;patch_count_=0;
   return true;
 }
 
@@ -225,11 +245,13 @@ FusedInfo6 saifObservable(const PlaneSupport6& geometry, const InfoForm6& visual
                                            translation_energy*u.tail<3>().squaredNorm());
     const double value=planes.eigenvalues()[k];
     confidence[k]=(value>floor)?std::min(1.,(value-floor)/std::max(floor,1e-30)):0.;
+    if(geometry.projected()) confidence[k]=value>1.e-12*std::max(1.,planes.eigenvalues()[5]) ? 1. : 0.;
     if(confidence[k]>0.) ++out.geometric_rank;
   }
   const M6 basis=Di*planes.eigenvectors();
   const M6 H=lidar_scale*basis*(confidence.cwiseProduct(planes.eigenvalues())).asDiagonal()*basis.transpose();
   const V6 b=lidar_scale*basis*confidence.asDiagonal()*planes.eigenvectors().transpose()*D*raw.b;
+  out.physical_lidar=H;
   out.whitened_lidar=L.transpose()*H*L;
   const M6& laser=out.whitened_lidar;
   M6 camera=M6::Zero();

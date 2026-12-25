@@ -19,6 +19,7 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 
 #include "common_lib.h"
 #include "saif.h"
+#include "corridor_geometry.h"
 #include "adaptive_voxel_map_v2.h"
 #include "adaptive_lidar_batches.h"
 #include <atomic>
@@ -86,6 +87,7 @@ typedef struct VoxelMapConfig
   double scale1_region_grow_dist_m_ = 0.0;       // <=0: derive from voxel size
   bool adaptive_support_en_ = true; // arXiv v2 flat-grid query-time support
   double min_plane_spread_ratio_ = 0.;
+  double grazing_noise_m_ = 0.;  // Extra residual std at 45 degrees. Off at zero.
   int adaptive_n_pca_ = 25;         // v2 fixed minimum support
   bool map_cov_association_en_ = false; // Eq.11 covariance in association
 
@@ -384,6 +386,7 @@ public:
   float ave_build_residual_time = 0.0;
   float ave_ekf_time = 0.0;
   int scan_count = 0;
+  yh_livo::CorridorGeometry corridor_geometry_;
   StatesGroup state_;
   // True when the last joint update had zero usable measurements (0 LiDAR
   // survivors and no active visual), i.e. total information loss.

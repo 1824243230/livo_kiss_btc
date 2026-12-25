@@ -12,7 +12,9 @@ struct Camera {
   int width() const { return 640; }
   int height() const { return 480; }
 };
+void FinitePlaneTangent();
 int main() {
+  FinitePlaneTangent();
   const Camera cam;
   std::array<V2,9> uv;
   const V3 ref(1.,-.5,5.);

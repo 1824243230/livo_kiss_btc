@@ -1,10 +1,10 @@
 add_library(utils src/common/utils.cpp)
-add_library(saif src/frontend/saif.cpp)
+add_library(saif src/frontend/saif.cpp src/frontend/corridor_geometry.cpp src/frontend/corridor_structure.cpp src/frontend/corridor_intensity.cpp src/frontend/recovery_window.cpp src/frontend/recovery_geometry.cpp)
 add_library(lio src/frontend/voxel_map.cpp src/frontend/sparse_plane_match.cpp)
 add_library(vio src/frontend/vio.cpp src/frontend/frame.cpp src/frontend/visual_point.cpp)
 add_library(pre src/frontend/preprocess.cpp)
 add_library(imu_proc src/frontend/IMU_Processing.cpp)
-add_library(sa_vio src/frontend/sa_vio.cpp)
+add_library(sa_vio src/frontend/sa_vio.cpp src/frontend/recovery_visual.cpp)
 
 add_library(localization
   src/localization/map_evidence.cpp
@@ -30,6 +30,8 @@ add_library(loop_closure
 target_link_libraries(loop_closure PUBLIC loop_geometry btc_core ${catkin_LIBRARIES} Threads::Threads PRIVATE localization)
 
 add_library(laser_mapping
+  src/mapper/LIVMapperRecovery.cpp
+  src/mapper/LIVMapperCorridor.cpp
   src/mapper/LIVMapper.cpp
   src/mapper/LIVMapperLocalization.cpp
   src/mapper/LIVMapperLoop.cpp)

@@ -15,16 +15,21 @@ target_link_libraries(scan_closest_test PRIVATE ${PCL_LIBRARIES})
 add_test(NAME scan_closest_test COMMAND scan_closest_test)
 set_tests_properties(scan_closest_test PROPERTIES LABELS "frontend")
 
-foreach(test_name IN ITEMS adaptive_lidar_batches_test sparse_plane_match_test patch_information_test plane_spread_test plane_patch_warp_test gyro_heading_test)
+foreach(test_name IN ITEMS adaptive_lidar_batches_test sparse_plane_match_test patch_information_test plane_spread_test surface_information_test plane_patch_warp_test gyro_heading_test inertial_offset_test corridor_pose_test)
   add_executable(${test_name} tests/${test_name}.cpp)
   target_link_libraries(${test_name} PRIVATE Eigen3::Eigen)
   add_test(NAME ${test_name} COMMAND ${test_name})
   set_tests_properties(${test_name} PROPERTIES LABELS "frontend")
 endforeach()
+target_sources(plane_patch_warp_test PRIVATE tests/recovery_visual_test.cpp)
+target_link_libraries(plane_patch_warp_test PRIVATE sa_vio)
 target_link_libraries(sparse_plane_match_test PRIVATE lio)
 add_test(NAME batch_frontend_scoring_test COMMAND ${PYTHON_EXECUTABLE} -B
   ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/test_benchmark_batch_frontend.py)
 set_tests_properties(batch_frontend_scoring_test PROPERTIES LABELS "frontend")
+add_test(NAME hawkins_scoring_test COMMAND ${PYTHON_EXECUTABLE} -B
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/test_evaluate_hawkins.py)
+set_tests_properties(hawkins_scoring_test PROPERTIES LABELS "frontend")
 
 add_executable(gravity_search_test tests/gravity_search_test.cpp)
 target_link_libraries(gravity_search_test PRIVATE localization)
@@ -80,7 +85,7 @@ target_link_libraries(tracking_quality_test PRIVATE localization)
 add_test(NAME tracking_quality_test COMMAND tracking_quality_test)
 set_tests_properties(tracking_quality_test PROPERTIES LABELS "localization_unit")
 
-add_executable(estimation_result_test tests/estimation_result_test.cpp)
+add_executable(estimation_result_test tests/corridor_laser_test.cpp tests/estimation_result_test.cpp tests/recovery_visual_test.cpp tests/recovery_mask_test.cpp)
 target_link_libraries(estimation_result_test PRIVATE laser_mapping)
 add_test(NAME estimation_result_test COMMAND ${PYTHON_EXECUTABLE}
   ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_ros_test.py -- $<TARGET_FILE:estimation_result_test>)
@@ -123,7 +128,7 @@ add_test(NAME relocalization_pipeline_test COMMAND ${PYTHON_EXECUTABLE}
 set_tests_properties(relocalization_pipeline_test PROPERTIES LABELS "localization_integration" TIMEOUT 210)
 
 # Python regression suites.
-foreach(test_name IN ITEMS gyro_refinement imu_velocity)
+foreach(test_name IN ITEMS gyro_refinement imu_velocity refine_corridor)
   add_test(NAME ${test_name}_test COMMAND ${PYTHON_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${test_name}.py)
   set_tests_properties(${test_name}_test PROPERTIES LABELS "frontend" TIMEOUT 30)

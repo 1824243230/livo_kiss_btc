@@ -8,6 +8,7 @@
 #include "sa_vio.h"
 #include "patch_information.h"
 #include "plane_patch_warp.h"
+#include <vikit/pinhole_camera.h>
 
 #include <omp.h>
 #include <algorithm>
@@ -96,6 +97,28 @@ void SAVioManager::sampleCross(const cv::Mat &img, const V2D &px, std::array<flo
   }
 }
 
+// Check for a repeated local pattern in both directions, without tracking
+// a feature or moving the projected measurement to a better pixel.
+bool SAVioManager::corridorPatch(const cv::Mat& image,const V2D& center) const {
+  const int margin=std::max(1,cfg_.patch_spacing/2-1)+1;
+  auto inside=[&](const V2D& p) {
+    return p.x()>=margin && p.y()>=margin && p.x()<image.cols-margin && p.y()<image.rows-margin;
+  };
+  if(!inside(center)) return false;
+  std::array<float,SA_PATCH_NUM> ref,a,b;
+  sampleCross(image,center,ref);
+  if(!textured(ref)) return false;
+  for(int axis=0;axis<2;++axis) for(int d:{4,6,8,12}) {
+    const V2D shift=d*V2D::Unit(axis);
+    if(!inside(center-shift) || !inside(center+shift)) continue;
+    sampleCross(image,center-shift,a);
+    if(patchCorrelation(a,ref)<.985) continue;
+    sampleCross(image,center+shift,b);
+    if(patchCorrelation(b,ref)>.985) return false;
+  }
+  return true;
+}
+
 void SAVioManager::gradientAt(double x, double y, double &gx, double &gy) const
 {
   // Exact derivative of sampleBilinear().  Interpolating a separately
@@ -141,6 +164,54 @@ bool SAVioManager::projectPoint(const StatesGroup &x, const V3D &pos_w, V3D &pc,
       for(int x=u-margin;x<=u+margin;++x) if(!valid_mask_.at<unsigned char>(y,x)) return false;
   }
   return true;
+}
+
+std::array<double,4> SAVioManager::recoveryCamera() const
+{
+  const auto *pin = dynamic_cast<const vk::PinholeCamera *>(cam_);
+  if (!pin || pin->d0() != 0. || pin->d1() != 0. || pin->d2() != 0. ||
+      pin->d3() != 0. || pin->d4() != 0.) return {};
+  return {pin->fx(), pin->fy(), pin->cx(), pin->cy()};
+}
+
+cv::Mat SAVioManager::recoveryMask(const cv::Mat &image, const StatesGroup &x) const
+{
+  if (image.empty() || image.type() != CV_8UC1 || !(recoveryCamera()[0] > 0.) ||
+      image.cols != cam_->width() || image.rows != cam_->height() ||
+      (!valid_mask_.empty() && (valid_mask_.type() != CV_8UC1 || valid_mask_.size() != image.size())))
+    return cv::Mat::zeros(image.size(), CV_8U);
+  cv::Mat mask = valid_mask_.empty() ? cv::Mat(image.size(), CV_8U, cv::Scalar(255)) : valid_mask_.clone();
+  const int rho = std::max(1, cfg_.patch_spacing/2 - 1);
+  const int extent = rho + std::max(0, cfg_.patch_search_px);
+  // Include both bilinear neighbours, the full search area and all projected
+  // patches used for affine brightness, even if their residuals were rejected.
+  const auto exclude = [&](const V2D &p, int r) {
+    cv::rectangle(mask, cv::Rect(int(p.x()) - r, int(p.y()) - r, 2*r+2, 2*r+2),
+                  cv::Scalar(0), cv::FILLED);
+  };
+  for (const auto &frame : window_) {
+    for (const auto &obs : frame.obs) {
+      V3D now;
+      V2D px;
+      if (!projectPoint(x, obs.pos_w, now, px)) continue;
+      exclude(px, extent);
+      if (!cfg_.plane_patch_warp_en) continue;
+      const M3D R_ref_w = Rci_ * frame.R_w.transpose();
+      const V3D reference = R_ref_w * (obs.pos_w - frame.p_w) + Pci_;
+      const M3D R_now_ref = Rci_ * x.rot_end.transpose() * R_ref_w.transpose();
+      std::array<V2D,SA_PATCH_NUM> warped;
+      if (yh_livo::warpPlanePatch(*cam_, obs.px_ref, reference, R_ref_w * obs.normal_w,
+                                  now, R_now_ref, rho, cfg_.depth_min, warped))
+        for (const auto &sample : warped) exclude(sample, 0);
+    }
+  }
+  // An active observation can outlive its source frame during window turnover.
+  for (const auto &point : used_points_) {
+    V3D pc;
+    V2D px;
+    if (projectPoint(x, point, pc, px)) exclude(px, extent);
+  }
+  return mask;
 }
 
 void SAVioManager::collectFramePhotometric(const SAWindowFrame &f, const StatesGroup &x,
@@ -423,6 +494,7 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
         const V3D n_c = Rci_ * x0.rot_end.transpose() * obs.normal_w;
         if (std::fabs(n_c.dot(t.pc.normalized())) <= cos_theta_max) continue;
         if ((t.px - obs.px_ref).norm() < cfg_.parallax_min_px) continue;
+        if(corridor_quality && !corridorPatch(img_gray_,t.px)) continue;
         const double alpha = f.alpha, beta = f.beta;
         double rsum = 0.0, ssq = 0.0;
         for (int k = 0; k < SA_PATCH_NUM; k++)
@@ -465,6 +537,9 @@ bool SAVioManager::buildVisualInfoForm(const cv::Mat &img_in, const StatesGroup 
         ++n_rej_; ++local_.texture; continue;
       }
 
+      if(corridor_quality && !corridorPatch(img_gray_,t.px)) {
+        ++n_rej_;++local_.ambiguous;continue;
+      }
       const double alpha = f.alpha, beta = f.beta;
       double rrms = 0.0;
       if (cfg_.local_quality_en || !cfg_.rrms_after_gates)
@@ -898,6 +973,7 @@ void SAVioManager::selectObservations(const cv::Mat &img, const StatesGroup &x,
     obs.sigma_w = c.pv->var;
     obs.px_ref = c.px;
     obs.depth_ref = c.depth;
+    if(corridor_quality && !corridorPatch(img,c.px)) continue;
     sampleCross(img, c.px, obs.ref_intensities);
 
     // mean reference gradient magnitude over the patch pixels

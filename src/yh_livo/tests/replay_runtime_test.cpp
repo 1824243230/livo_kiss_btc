@@ -1,4 +1,6 @@
+#include "corridor_recovery.h"
 #include "mapper_fixture.h"
+#include "recovery_runtime_test.h"
 #include <filesystem>
 #include <cv_bridge/cv_bridge.h>
 #include <opencv2/imgcodecs.hpp>
@@ -26,6 +28,92 @@ void inputs(LIVMapper& mapper,int scans=3) {
     imu->linear_acceleration.z=9.81;mapper.imu_buffer.push_back(imu);
   }
   mapper.last_timestamp_imu=30.;
+}
+void RecoveryCausalPrefix() {
+  using namespace yh_livo;
+  // Replace all three streams beyond the last IMU sample required for the
+  // first cut. Only the pinned pair may reach a commit, including echo IDs.
+  auto run=[](int suffix) {
+    auto mapper=makeTestMapper();
+    inputs(*mapper);
+    mapper->recovery_=std::make_shared<CorridorRecovery>();
+    auto& r=*mapper->recovery_;
+    r.config.mode="active"; r.config.stage="joint";
+    mapper->img_cbk(image(10.05,70));
+    mapper->record_observations_=true;
+    auto& m=mapper->LidarMeasures;
+    mapper->lid_raw_data_buffer.back()->points[0].x=suffix;
+    auto imu=boost::make_shared<sensor_msgs::Imu>(*mapper->imu_buffer.back());
+    imu->linear_acceleration.x=suffix;
+    mapper->imu_buffer.back()=imu;
+    r.inputs.append({10000000000,1,1,10010000000,{1,2,3}},3);
+    r.inputs.append({10200000000,4,1,10230000000,{double(suffix),2,3}},3);
+    REQUIRE(mapper->sync_packages(m));
+    auto prefix=r.inputs.take(10.,10.05);
+    REQUIRE(prefix.size()==1 && prefix[0].index==1);
+    REQUIRE(m.measures.back().imu_after_end);
+    const auto boundary=m.measures.back().imu_after_end->header.stamp.toNSec();
+    REQUIRE(boundary<=10100000000ULL);
+    mapper->img_cbk(image(10.25,suffix));
+    const auto revision=mapper->event_revision_;
+    ++mapper->propagation_revision_;
+    m.last_lio_update_time=m.measures.back().lio_time;
+    REQUIRE(mapper->sync_packages(m));
+    REQUIRE(m.measures.back().img.at<cv::Vec3b>(0,0)[0]==70);
+    REQUIRE(mapper->event_revision_==revision);
+    mapper->propagation_revision_=revision;
+    mapper->_state.pos_end=prefix[0].point;
+    REQUIRE(mapper->commitEstimate());
+    mapper->geoQuat.w=1.;
+    mapper->publish_odometry(mapper->pubOdomAftMapped);
+    const auto& odom=mapper->odomAftMapped;
+    REQUIRE(odom.header.stamp==mapper->measurementStamp());
+    return std::make_tuple(boundary,odom.header.stamp.toNSec(),mapper->event_point_hash_,
+                           mapper->event_imu_hash_,odom.pose.pose.position.x,odom.pose.covariance);
+  };
+  REQUIRE(run(20)==run(200));
+}
+void RecoveryBreakAndPublish() {
+  using namespace yh_livo;
+  auto mapper=makeTestMapper();
+  mapper->recovery_=std::make_shared<CorridorRecovery>();
+  auto& r=*mapper->recovery_;
+  r.config.mode="active"; r.config.stage="joint";
+  auto& win=r.history.window;
+  auto I=Eigen::MatrixXd::Identity(DIM_STATE,DIM_STATE).eval();
+  REQUIRE(win.propagate(I,I,10.,2.));
+  REQUIRE(win.update(I,Eigen::VectorXd::Zero(DIM_STATE),{},M3D::Identity(),true,128,24).ok);
+  REQUIRE(win.retain(1,M3D::Identity(),V3D::Zero(),0.,5,true));
+  auto& measures=mapper->LidarMeasures;
+  measures.measures.emplace_back();
+  measures.last_lio_update_time=measures.measures.back().vio_time=10.;
+  mapper->_state.pos_end=V3D(2.,3.,4.);
+  REQUIRE(mapper->commitEstimate());
+  const auto generation=mapper->estimate_generation_;
+  mapper->geoQuat.w=1.;
+  mapper->publish_odometry(mapper->pubOdomAftMapped);
+  const auto& msg=mapper->odomAftMapped;
+  REQUIRE(msg.header.stamp==ros::Time(10,0) && msg.pose.pose.position.x==2.);
+  PointCloudXYZI::Ptr cloud(new PointCloudXYZI),world(new PointCloudXYZI);
+  PointType p{};p.x=1.;p.y=2.;p.z=3.;cloud->push_back(p);
+  mapper->transformLidar(mapper->_state.rot_end,mapper->_state.pos_end,cloud,world);
+  REQUIRE(world->size()==1 && world->front().x==3. && world->front().z==7.);
+  // A camera outage enters LIO mode. No pre-gap clone can be used after it.
+  mapper->p_imu->imu_need_init=false;
+  mapper->lio_only_event_=true;
+  measures.measures.back().lio_time=10.1;
+  mapper->prepareRecovery();
+  REQUIRE(r.history.window.clones().empty());
+  mapper->lio_only_event_=false;
+  REQUIRE(win.propagate(I,I,10.2,2.));
+  REQUIRE(win.update(I,Eigen::VectorXd::Zero(DIM_STATE),{},M3D::Identity(),true,128,24).ok);
+  REQUIRE(win.retain(2,M3D::Identity(),V3D::Zero(),0.,5,true));
+  ++mapper->propagation_revision_;
+  REQUIRE(!mapper->commitEstimate());
+  mapper->finishRecovery(false);
+  REQUIRE(r.history.window.clones().empty());
+  REQUIRE(mapper->estimate_generation_==generation);
+  REQUIRE(mapper->voxelmap_manager->voxel_map_.empty());
 }
 void compressedCamShift() {
   for(double shift:{0.,.0018008003299918548}) {
@@ -823,9 +911,18 @@ void featureOverlay() {
   REQUIRE(cv::norm(mapper->sa_vio->debugImage(),full,cv::NORM_INF)==0);
 }
 }
+#include "corridor_runtime_test.h"
 int main(int argc,char** argv) {
   ros::init(argc,argv,"replay_runtime_test",ros::init_options::AnonymousName);
   return test_support::run(argc,argv,{
+    {"BootstrapAndRejection",BootstrapAndRejection},{"CommitAndAdmission",CommitAndAdmission},
+    {"MainStreamsOnly",MainStreamsOnly},
+    {"EchoTimeAndIdentity",EchoTimeAndIdentity},
+    {"EchoResetAndMissing",EchoResetAndMissing},
+    {"OnlineZeroVisual",OnlineZeroVisual},
+    {"LaserModeIsolation",LaserModeIsolation},
+    {"RecoveryCausalPrefix",RecoveryCausalPrefix},{"RecoveryBreakAndPublish",RecoveryBreakAndPublish},
+    {"RecoveryInvalidSetup",RecoveryInvalidSetup},{"RecoveryOffShadowParity",RecoveryOffShadowParity},
     {"BiasAndGravityTrace",BiasAndGravityTrace},{"CompressedCamShift",compressedCamShift},{"PinnedImageAcrossCallbacks",pinImage},{"PendingVioAtEof",pendingAtEof},
     {"CameraBeforeFirstScan",cameraBeforeFirstScan},{"ReserveOnlyConsumedScans",futureReserve},{"CameraGapUsesBoundedLioEvents",cameraGap},
     {"OrganizedScanAcrossCameras",organizedScanAcrossCameras},{"DeskewUsesSampleInterval",deskewUsesSampleInterval},

@@ -354,6 +354,15 @@ void Preprocess::velodyne_handler(const sensor_msgs::PointCloud2::ConstPtr &msg,
   pl_corn.clear();
   pl_full.clear();
 
+  const bool corridor=recovery_inputs && recovery_inputs->corridor;
+  const auto has=[&](const char* name,int type) {
+    return std::any_of(msg->fields.begin(),msg->fields.end(),[&](const auto& f) {
+      return f.name==name && f.count==1 && f.datatype==type;
+    });
+  };
+  const bool valid_channel=!corridor || (has("ring",sensor_msgs::PointField::UINT16) &&
+                                          has("time",sensor_msgs::PointField::FLOAT32));
+  const bool has_intensity=corridor && has("intensity",sensor_msgs::PointField::FLOAT32);
   pcl::PointCloud<velodyne_ros::Point> pl_orig;
   pcl::fromROSMsg(*msg, pl_orig);
   int plsize = pl_orig.points.size();
@@ -508,6 +517,20 @@ void Preprocess::velodyne_handler(const sensor_msgs::PointCloud2::ConstPtr &msg,
 
       // Original packet order defines the two disjoint supports. Do not
       // synthesize timestamps from azimuth for independent witnesses.
+      if(recovery_inputs && recovery_inputs->collect_aux && valid_channel &&
+         given_offset_time && point_filter_num==3 && i%3==1 &&
+         (corridor || std::isfinite(p.intensity)) && r2>blind_sqr && r2<max_range*max_range && added_pt.curvature<1000.) {
+        const uint64_t scan=msg->header.stamp.toNSec();
+        yh_livo::RecoveryEcho echo{scan,uint64_t(i),p.ring,
+          int64_t(scan)+std::llround(double(p.time)*velodyne_time_scale*1.e6),{p.x,p.y,p.z}};
+        if(corridor) {
+          echo.distance=echo.point.norm();
+          echo.ray=echo.point/echo.distance;
+          echo.intensity_valid=has_intensity && std::isfinite(p.intensity) && p.intensity>=0 && p.intensity<=255;
+          if(echo.intensity_valid) echo.intensity=p.intensity;
+        }
+        recovery_inputs->append(echo,point_filter_num);
+      }
       if(independent && given_offset_time && i%point_filter_num!=0 &&
          std::isfinite(p.intensity) && r2>blind_sqr && r2<max_range*max_range &&
          p.time*velodyne_time_scale<1000.) {
@@ -525,6 +548,8 @@ void Preprocess::velodyne_handler(const sensor_msgs::PointCloud2::ConstPtr &msg,
       {
         if (added_pt.x * added_pt.x + added_pt.y * added_pt.y + added_pt.z * added_pt.z > blind_sqr)
         {
+          if(recovery_inputs && valid_channel && given_offset_time)
+            recovery_inputs->regular[msg->header.stamp.toNSec()].emplace_back(added_pt.curvature,i);
           pl_surf.points.push_back(added_pt);
           // printf("time mode: %d time: %d \n", given_offset_time,
           // pl_orig.points[i].t);
@@ -532,6 +557,7 @@ void Preprocess::velodyne_handler(const sensor_msgs::PointCloud2::ConstPtr &msg,
       }
     }
   }
+  if(recovery_inputs) recovery_inputs->sortScan(msg->header.stamp.toNSec());
   // Synchronization uses the last point as scan end, including organized input.
   std::stable_sort(pl_surf.begin(), pl_surf.end(), [](const auto &a, const auto &b) {
     return a.curvature < b.curvature;

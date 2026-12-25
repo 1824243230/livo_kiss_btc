@@ -19,6 +19,8 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 
 #include "IMU_Processing.h"
 #include "gyro_heading.h"
+#include "inertial_offset.h"
+#include "corridor_pose.h"
 #include <functional>
 #include <optional>
 #include "vio.h"
@@ -51,6 +53,7 @@ struct ColorFrameSnapshot
   double cloud_time = 0.0;
 };
 
+namespace yh_livo { struct CorridorRecovery; struct CorridorLio; }
 class LIVMapper
 {
 public:
@@ -232,6 +235,15 @@ public:
   std::vector<yh_livo::GyroSample> heading_samples_;
   std::ofstream heading_stream_;
   ros::Publisher heading_pub_;
+  double inertial_tau_s_ = 0.;
+  yh_livo::InertialOffset inertial_offset_;
+  std::ofstream inertial_stream_;
+  ros::Publisher inertial_pub_;
+  double corridor_tau_s_ = 0.;
+  yh_livo::InertialOffset corridor_offset_{yh_livo::InertialOffset::Profile::Corridor};
+  yh_livo::CorridorPoseField corridor_field_;
+  std::ofstream corridor_pose_stream_;
+  ros::Publisher corridor_pose_pub_;
   std::unique_ptr<sa_loop::LoopClosureBackend> loop_backend_;
   bool accuracy_trace_ = false, accuracy_zero_visual_ = false;
   std::ofstream accuracy_camera_, accuracy_events_, accuracy_state_;
@@ -451,6 +463,17 @@ public:
   geometry_msgs::PoseStamped msg_body_pose;
 
   PreprocessPtr p_pre;
+  std::shared_ptr<yh_livo::CorridorLio> corridor_;
+  void initializeCorridor(const VoxelMapConfig&);
+  void prepareCorridor();
+  void gateCorridorVision(InfoForm6&,double&);
+  void solveCorridor();
+  void finishCorridor(bool committed);
+  std::shared_ptr<yh_livo::CorridorRecovery> recovery_;
+  void initializeRecovery(const VoxelMapConfig&);
+  void prepareRecovery();
+  void solveRecovery(double quality);
+  void finishRecovery(bool committed);
   ImuProcessPtr p_imu;
   VoxelMapManagerPtr voxelmap_manager;
   VIOManagerPtr vio_manager;

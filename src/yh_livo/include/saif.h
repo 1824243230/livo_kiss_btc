@@ -95,6 +95,7 @@ struct FusedInfo6
   double mean_innovation = 0.;
   // Keep the full whitened form. Its diagonal in the joint eigenbasis
   // (lidar_gain) can hide a weak LiDAR direction.
+  Eigen::Matrix<double,6,6> physical_lidar = Eigen::Matrix<double,6,6>::Zero();
   Eigen::Matrix<double,6,6> whitened_lidar = Eigen::Matrix<double,6,6>::Zero();
   double minimumLidarGate(double tau) const;
   Eigen::Matrix<double,6,1> lidar_gain = Eigen::Matrix<double,6,1>::Zero();
@@ -118,7 +119,7 @@ class PlaneSupport6 {
   // insertion index to reproduce the tree's reduction order exactly.
   struct Row {
     Eigen::Matrix<double,6,1> h;
-    double weight, residual;
+    double weight, residual, variance;
   };
   std::vector<unsigned char> seen_;
   std::vector<Row> rows_;
@@ -126,9 +127,13 @@ class PlaneSupport6 {
   mutable size_t patch_count_=0;
   mutable InfoForm6 sum_;
   mutable double variance_=-1.;
+  bool projected_=false;
   double innovations_ = 0.;
 public:
   PlaneSupport6()=default;
+  bool projected() const {return projected_;}
+  bool project(const Eigen::Matrix<double,6,6>& B,const Eigen::Matrix<double,6,6>& marginal,
+               const Eigen::Matrix<double,6,1>& delta);
   explicit PlaneSupport6(size_t dense_sources):seen_(dense_sources,0) {
     rows_.reserve(dense_sources);
     order_.reserve(dense_sources);

@@ -106,6 +106,8 @@ lio:
   max_iterations: 4
   dept_err: 0.02
   beam_err: 0.05
+  # Incidence noise at 45 degrees, in m. rc2_lio uses its own tuning.
+  grazing_noise_m: 0.0025
   min_eigen_value: 0.0025
   voxel_size: 0.5
   max_layer: 2
@@ -125,6 +127,8 @@ lio:
 # Gravity-aligned, 200 Hz IMU. Separate output, never fed back to mapping.
 gyro_heading:
   enabled: true
+  # Optional causal position correction on /inertial_offset/pose. Zero disables it.
+  inertial_tau_s: 4.0
 saif:
   observability_en: true
   # During startup only, retry a sparse first map against the read-only seed.
