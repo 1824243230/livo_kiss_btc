@@ -1,0 +1,55 @@
+<launch>
+  <arg name="map_path" />
+  <arg name="btc_index_path" default="" doc="Override the YAML value. auto loads MAP.pcd.btc if present. An explicit path requires a matching index." />
+  <arg name="btc_top_k" default="" />
+  <arg name="save_relocalization_queries" default="" />
+  <arg name="metadata_path" default="$(arg map_path).yaml" />
+  <arg name="calibration_id" default="default" />
+  <arg name="sensor_params_file" default="$(find yh_livo)/config/avia.yaml" />
+  <arg name="camera_params_file" default="$(find yh_livo)/config/camera_pinhole.yaml" />
+  <arg name="localization_params_file" default="$(find yh_livo)/config/localization.yaml" />
+  <arg name="localization_overrides_file" default="" />
+  <arg name="img_rate_hz" default="" />
+  <arg name="motion_query" default="" />
+  <arg name="direct_bag_path" default="" />
+  <arg name="use_sim_time" default="false" />
+  <arg name="use_rviz" default="false" />
+  <arg name="output_dir" default="$(find yh_livo)/Log/result/localization/$(anon run)" />
+  <param name="use_sim_time" value="$(arg use_sim_time)" />
+  <node pkg="yh_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true" clear_params="true">
+    <!-- Let the sensor callbacks run when the matching and tracking teams share cores. -->
+    <env name="OMP_WAIT_POLICY" value="PASSIVE" />
+    <!-- A previous launch can leave optional sensor settings on the master. -->
+    <rosparam>
+      saif: {observability_en: false, observability_tau: 1.0}
+      sa_vio: {local_quality_en: false}
+      evaluation: {record_observations: false}
+      localization: {btc_index_path: auto, btc_top_k: 5, motion_query: false,
+                     gravity_search: false, continue_after_motion: false, map_index_path: "",
+                     multi_hypothesis_en: false, full_scan_quality_en: false, full_scan_max_age: 0.25,
+                     async_verify_en: false, direction_check_en: false, cross_view_en: false,
+                     evidence_path: "", evidence_sha256: "",
+                     query_image_capacity: 8, query_image_seconds: 1.0, motion_imu_gap: 0.05,
+                     motion_local_scale: 1.5, motion_parallax: 0.1}
+    </rosparam>
+    <rosparam command="load" file="$(arg sensor_params_file)" />
+    <rosparam command="load" file="$(arg camera_params_file)" />
+    <rosparam command="load" file="$(arg localization_params_file)" />
+    <rosparam if="$(eval arg('localization_overrides_file') != '')" command="load"
+              file="$(arg localization_overrides_file)" />
+    <param if="$(eval arg('img_rate_hz') != '')" name="common/img_rate_hz" value="$(arg img_rate_hz)" type="double" />
+    <param if="$(eval arg('motion_query') != '')" name="localization/motion_query" value="$(arg motion_query)" type="bool" />
+    <param name="localization/enabled" value="true" />
+    <param name="loop_closure/enabled" value="false" />
+    <param name="evaluation/output_dir" value="$(arg output_dir)" type="str" />
+    <param name="localization/map_path" value="$(arg map_path)" type="str" />
+    <param if="$(eval arg('btc_index_path') != '')" name="localization/btc_index_path" value="$(arg btc_index_path)" type="str" />
+    <param if="$(eval arg('btc_top_k') != '')" name="localization/btc_top_k" value="$(arg btc_top_k)" type="int" />
+    <param if="$(eval arg('save_relocalization_queries') != '')" name="evaluation/save_relocalization_queries" value="$(arg save_relocalization_queries)" type="bool" />
+    <param name="localization/metadata_path" value="$(arg metadata_path)" type="str" />
+    <param name="localization/calibration_id" value="$(arg calibration_id)" type="str" />
+    <param name="common/direct_bag_path" value="$(arg direct_bag_path)" type="str" />
+  </node>
+  <node if="$(arg use_rviz)" pkg="rviz" type="rviz" name="rviz"
+        args="-d $(find yh_livo)/rviz_cfg/fast_livo2.rviz -f map" />
+</launch>

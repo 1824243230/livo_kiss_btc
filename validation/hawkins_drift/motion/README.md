@@ -28,8 +28,8 @@ d=validation/hawkins_drift
 for name in sealed obs robust release; do sha256sum -c "$d/motion/$name.sha256" || exit 1; done
 /usr/bin/python3 -B "$d/motion/score_stream.py" "$d/runs/main" --final
 /usr/bin/python3 -B "$d/diagnosis/acceleration.py" "$d"/motion/release-{155,205,239}.dat
-devel/lib/sa_livo/relocalization_lifecycle_test --case SearchMotionContinuity
-devel/lib/sa_livo/relocalization_lifecycle_test --case FreshTransverseWall
+devel/lib/yh_livo/relocalization_lifecycle_test --case SearchMotionContinuity
+devel/lib/yh_livo/relocalization_lifecycle_test --case FreshTransverseWall
 ```
 
 [extract.py](extract.py) 生成原始流。[probe.cpp](probe.cpp) 与 build.py 可编译当前生产库对应的探针。每次重新编译旧版对照需使用同版头文件和动态库，以免类布局不同。三个输入使用的参数如下，新的输出请另存。

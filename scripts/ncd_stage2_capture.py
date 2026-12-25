@@ -36,7 +36,7 @@ def collect(study, dest, case, retrieval=None,factor=None,weighting=None):
     c.new_dir(dest)
     with (dest/'launch.yaml').open('w') as f:
         yaml.safe_dump({k[len('/laserMapping/'):]:v for k,v in params.items() if k.startswith('/laserMapping/')},f)
-    cmd = ['roslaunch','sa_livo','ncd_accuracy.launch','params:='+str(dest/'launch.yaml'),'output:='+str(dest)]
+    cmd = ['roslaunch','yh_livo','ncd_accuracy.launch','params:='+str(dest/'launch.yaml'),'output:='+str(dest)]
     effective = baseline.verified_params(cmd,params,set())
     artifacts = [accuracy.BIN/'fastlivo_mapping',accuracy.ROOT/'devel/lib/liblaser_mapping.so',
                  accuracy.ROOT/'devel/lib/liblio.so',accuracy.ROOT/'devel/lib/libloop_closure.so',

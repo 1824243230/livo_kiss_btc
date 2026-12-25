@@ -27,8 +27,8 @@ def profile_preparation(name,prepared,root,out):
     """Repeat only map preparation on the same CPUs as the sealed search."""
     c.new_dir(out)
     worker=motion.a.BIN/'ncd_motion_match'
-    sources=(worker,motion.a.ROOT/'devel/lib/liblocalization.so',motion.a.PACKAGE/'src/localization_map.cpp',
-             motion.a.PACKAGE/'tools/ncd_motion_match.cpp',motion.a.PACKAGE/'src/registration_features.h')
+    sources=(worker,motion.a.ROOT/'devel/lib/liblocalization.so',motion.a.PACKAGE/'src/localization/localization_map.cpp',
+             motion.a.PACKAGE/'tools/ncd/ncd_motion_match.cpp',motion.a.PACKAGE/'src/localization/registration_features.h')
     software={str(p):c.sha(p) for p in sources}
     pairs={}
     for cache in ('cold','warm'):

@@ -24,7 +24,7 @@ export PYTHONPATH="$PWD/scripts:$PYTHONPATH"
 v=validation/hawkins_v2
 d=validation/hawkins_drift
 sha256sum -c openspec/changes/archive/2026-12-13-improve-degenerate-mapping-and-global-relocalization/baseline.sha256
-(cd build/sa_livo && ctest -j2 -V --output-on-failure)
+(cd build/yh_livo && ctest -j2 -V --output-on-failure)
 for test in test_score_runs test_online_probe test_refined; do /usr/bin/python3 -B "$v/$test.py" -v; done
 /usr/bin/python3 -B validation/degenerate_evidence/verify_multiline.py
 out="$PWD/$d/runs/replay_$(date +%Y%m%d_%H%M%S)"

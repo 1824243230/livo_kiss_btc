@@ -1,0 +1,26 @@
+{
+  "evaluation/output_dir": [
+    "/home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/easy_cam0/directional",
+    "/home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/easy_cam0/robust"
+  ],
+  "evo/seq_name": [
+    "benchmark_easy_cam0_directional",
+    "benchmark_easy_cam0_robust"
+  ],
+  "sa_vio/adaptive_noise_en": [
+    null,
+    true
+  ],
+  "sa_vio/adaptive_noise_min_sigma": [
+    null,
+    2.0
+  ],
+  "sa_vio/reference_age_s": [
+    null,
+    0.25
+  ],
+  "saif/scan_recovery_min_gate": [
+    null,
+    0.2
+  ]
+}

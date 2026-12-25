@@ -8,7 +8,7 @@
 
 ## 如何复跑
 
-以下命令在工作区根目录运行。此目录已经保留转换好的 VLP-16、IMU 和校正后的 10 Hz 相机数据。原始 Velodyne 包不能直接传给建图节点。新入口使用 [hawkins_corridor.launch](../../src/sa_livo/launch/hawkins_corridor.launch)，建图默认开启回环，给出地图路径后只进行固定地图定位。
+以下命令在工作区根目录运行。此目录已经保留转换好的 VLP-16、IMU 和校正后的 10 Hz 相机数据。原始 Velodyne 包不能直接传给建图节点。新入口使用 [hawkins_corridor.launch](../../src/yh_livo/launch/hawkins_corridor.launch)，建图默认开启回环，给出地图路径后只进行固定地图定位。
 
 每个终端先运行以下环境设置。
 
@@ -24,14 +24,14 @@ out="$PWD/validation/hawkins_v2"
 完整建图时使用新的输出目录。
 
 ```bash
-roslaunch sa_livo hawkins_corridor.launch prepared_dir:="$out" \
+roslaunch yh_livo hawkins_corridor.launch prepared_dir:="$out" \
   direct_bag_path:="$out/input/livo.bag" output_dir:="$(mktemp -d "$out/map_XXXXXXXX")"
 ```
 
 回程定位使用单独生成的[去程先验地图](outbound/mapping/optimized_map.pcd)和同名的 `.yaml` 元数据。先启动节点，等节点加载完成，再在另一个终端以 1 倍速播放回程片段。查询结果发布在 `/localization/status`、`/localization/progress` 和 `/localization/pose`。运动查询默认开启。
 
 ```bash
-roslaunch sa_livo hawkins_corridor.launch prepared_dir:="$out" \
+roslaunch yh_livo hawkins_corridor.launch prepared_dir:="$out" \
   map_path:="$out/outbound/mapping/optimized_map.pcd" use_sim_time:=true
 ```
 
@@ -56,7 +56,7 @@ rosbag play --clock -r 1 "$out/input/motion_205.bag"
 
 同一查询命中任一合格历史目标即计一次。候选真值要求时间间隔至少 30 秒、锚点相距不超过 8 米，体素降采样后以 0.4 米最近邻距离检查双向重叠率，两侧均须达到 35%。最终边的相对位姿误差须不超过 0.5 米、5°。ATE 按固定尺度 SE(3) 对齐。检测通过了回环评分，但仍有 30 个漏检，优化后 ATE 增加约 0.083 米。
 
-[回环后端](../../src/sa_livo/src/loop_closure.cpp)保留 BTC 检索。在本场景另外检索时间互斥且原始里程计位置相距 1 米以内的历史子图。里程计只给配准初值，边来自独立点云配准，并检查完整性、重叠、几何可观测性、创新量和连续子图一致性。[候选来源](full/mapping/selections.csv)显示本次有效约束全部来自近邻检索。此结果依赖较小的里程计漂移，不能说明 BTC 单独检出了这些回环，无法据此推断大漂移下的召回率。
+[回环后端](../../src/yh_livo/src/loop/loop_closure.cpp)保留 BTC 检索。在本场景另外检索时间互斥且原始里程计位置相距 1 米以内的历史子图。里程计只给配准初值，边来自独立点云配准，并检查完整性、重叠、几何可观测性、创新量和连续子图一致性。[候选来源](full/mapping/selections.csv)显示本次有效约束全部来自近邻检索。此结果依赖较小的里程计漂移，不能说明 BTC 单独检出了这些回环，无法据此推断大漂移下的召回率。
 
 ## 重定位结果
 
@@ -77,9 +77,9 @@ rosbag play --clock -r 1 "$out/input/motion_205.bag"
 
 ## 实现和复核
 
-- [全图搜索](../../src/sa_livo/src/gravity_search.cpp)使用 IMU 重力对齐和竖直平面法向投票，生成对应墙柱。KISS-Matcher 的 `solve` 鲁棒估计水平旋转和平移，列底高度差的中位数估计高程，随后由 small_gicp 在原始三维点云上精配准。全图候选要求至少 99% 的查询点能在 0.25 米内找到对应点。保留可观测性、重力、歧义、超时及两帧独立复核。此分支适用于有明显竖直面的单层走廊。
-- [状态机](../../src/sa_livo/src/localization_manager.cpp)使用滚动局部点云、速度预测和相邻帧回退。Hawkins 的运动查询使用 30 米局部地图及 20 米全局查询。静止窗口确认后允许平台在后台搜索期间运动。[传感器同步](../../src/sa_livo/src/LIVMapper.cpp)为相机切帧保留雷达尾部，处理相机真实超时。
-- [场景参数](../../src/sa_livo/config/hawkins_localization.yaml)将全局尝试上限调至 8 次，间隔 2 秒，并为单次去程的稀疏先验使用 0.25 米扫描降采样、0.8 米体素和 12 点局部平面邻域。组合试验中这套配置延长了末段有效跟踪时间，仍有少量局部越界。该配置在同一数据集上开发和验证，未做跨场景泛化测试。
+- [全图搜索](../../src/yh_livo/src/localization/gravity_search.cpp)使用 IMU 重力对齐和竖直平面法向投票，生成对应墙柱。KISS-Matcher 的 `solve` 鲁棒估计水平旋转和平移，列底高度差的中位数估计高程，随后由 small_gicp 在原始三维点云上精配准。全图候选要求至少 99% 的查询点能在 0.25 米内找到对应点。保留可观测性、重力、歧义、超时及两帧独立复核。此分支适用于有明显竖直面的单层走廊。
+- [状态机](../../src/yh_livo/src/localization/localization_manager.cpp)使用滚动局部点云、速度预测和相邻帧回退。Hawkins 的运动查询使用 30 米局部地图及 20 米全局查询。静止窗口确认后允许平台在后台搜索期间运动。[传感器同步](../../src/yh_livo/src/mapper/LIVMapper.cpp)为相机切帧保留雷达尾部，处理相机真实超时。
+- [场景参数](../../src/yh_livo/config/hawkins_localization.yaml)将全局尝试上限调至 8 次，间隔 2 秒，并为单次去程的稀疏先验使用 0.25 米扫描降采样、0.8 米体素和 12 点局部平面邻域。组合试验中这套配置延长了末段有效跟踪时间，仍有少量局部越界。该配置在同一数据集上开发和验证，未做跨场景泛化测试。
 - [完整 CTest](ctest.log) 18/18 通过，[追加回归](ctest_retry.log) 6/6 通过，[评分测试](test_scores.log) 8/8 通过。保留了已校正的完整包和切片，清理了可再生成的临时解码包。原始数据未改动。
 
 [结果 JSON](results.json) · [逐查询回环标签](full/loop_score/queries.json) · [节点与 ROS 证据](localization) · [独立复核输出](verification.txt) · [图表](overview.png)
@@ -137,7 +137,7 @@ P1_REVIEW="$PWD/validation/hawkins_p1_20261212_postreview"
 /usr/bin/python3 "$out/run_comparison.py" audit --run "$P1_REVIEW"
 /usr/bin/python3 "$out/test_score_runs.py" -v
 /usr/bin/python3 "$out/test_online_probe.py" -v
-(cd build/sa_livo && ctest --output-on-failure)
+(cd build/yh_livo && ctest --output-on-failure)
 ```
 
 各批证据分别保留 `protocol.json`、`frozen.json`、`results.json` 和 `seal.json`。索引只使用 C 与去程派生资产。复核时需保留原绝对路径和分离的批次目录。封存目录外编写补充报告，避免改变摘要。首批 P1 的静止段存在 IMU 收包差异，不能当作有效对照，单独保留供排错。P1 为第一次通过证据复算的整批实验。P1_REVIEW 对应修复审查发现的版本，单独报告，不合并分母。

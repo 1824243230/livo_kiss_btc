@@ -1,0 +1,22 @@
+{
+  "evaluation/output_dir": [
+    "/home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/hilti/recommended",
+    "/home/hyh/livo_kiss_btc/validation/dataset_20261217_1057/runs/hilti/robust"
+  ],
+  "sa_vio/adaptive_noise_en": [
+    false,
+    true
+  ],
+  "sa_vio/adaptive_noise_min_sigma": [
+    1.0,
+    2.0
+  ],
+  "sa_vio/reference_age_s": [
+    0.0,
+    0.25
+  ],
+  "saif/scan_recovery_min_gate": [
+    0.0,
+    0.2
+  ]
+}

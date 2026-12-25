@@ -1,0 +1,3 @@
+lio:
+  batch_profile_en: true
+  imu_midpoint_en: true

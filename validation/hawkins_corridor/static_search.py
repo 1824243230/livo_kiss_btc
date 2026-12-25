@@ -16,7 +16,7 @@ plan=dict(map=params['map_path'],parameters=params,calibration_id=params['calibr
 folder=HERE/'static_search'
 folder.mkdir(exist_ok=True)
 c.write_json(folder/'plan.json',plan)
-subprocess.run([ROOT/'devel/lib/sa_livo/ncd_motion_match',folder/'plan.json',folder/'trace.yaml'],check=True)
+subprocess.run([ROOT/'devel/lib/yh_livo/ncd_motion_match',folder/'plan.json',folder/'trace.yaml'],check=True)
 row,=read(folder/'trace.yaml')
 result={k:row.get(k) for k in ['search_seconds','complete','search_reason','hypotheses','map_preparation_seconds']}
 result['scope']='Offline traced blind search only. Radius/voxel filtering reapplied by the diagnostic tool. No independent verification or tracking.'

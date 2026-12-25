@@ -187,14 +187,14 @@ def run(sensor, out):
     validate_sensor(config)
     (out/'sensor.yaml').write_text(yaml.safe_dump(config))
     commands = dict(
-        mapper=['roslaunch', 'sa_livo', 'mapping_livo_loop.launch',
+        mapper=['roslaunch', 'yh_livo', 'mapping_livo_loop.launch',
                 'params_file:='+str(out/'sensor.yaml'), 'camera_params_file:='+str(HERE/'camera.yaml'),
                 'output_dir:='+str(out/'mapping'), 'calibration_id:='+RIG,
                 'loop_enabled:=true', 'use_sim_time:=true'],
         player=['/opt/ros/noetic/lib/rosbag/play', '--clock', '--pause', '--rate', '1',
                 '--bags', manifest['input']['input/outbound.bag']['path'], '__name:=online_player'])
     lib = ROOT/'devel/lib'
-    binaries = [lib/'sa_livo/fastlivo_mapping', *sorted(lib.glob('lib*.so'))]
+    binaries = [lib/'yh_livo/fastlivo_mapping', *sorted(lib.glob('lib*.so'))]
     threads = dict(OMP_NUM_THREADS='4', OPENBLAS_NUM_THREADS='1')
     os.environ.update(threads)
     save(out/'request.json', dict(commands=commands, host=platform.node(), threads=threads,

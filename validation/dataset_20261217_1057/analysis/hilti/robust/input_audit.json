@@ -1,0 +1,53 @@
+{
+  "reference": "provenance/hilti_input.json",
+  "mapper": {
+    "camera": {
+      "count": 4376,
+      "first_ns": 1649856227642633620,
+      "last_ns": 1649856337010822017,
+      "stamp_hash": 18183537515285585476
+    },
+    "lidar": {
+      "count": 1094,
+      "first_ns": 1649856227623466000,
+      "last_ns": 1649856336918471000,
+      "stamp_hash": 1454484332834996549
+    },
+    "imu": {
+      "count": 43656,
+      "first_ns": 1649856227670770220,
+      "last_ns": 1649856337028370317,
+      "stamp_hash": 16143012597481180034
+    }
+  },
+  "mapper_matches_bag": {
+    "camera": true,
+    "lidar": true,
+    "imu": true
+  },
+  "camera_admission": {
+    "queued": 4376,
+    "rate_filtered": 0,
+    "queue_evictions": 0
+  },
+  "all_camera_frames_queued": true,
+  "native_input": true,
+  "verified_unsolved_tail_ns": [],
+  "camera_event_hash_verified": true,
+  "initialization_and_rejections": {
+    "initializing": 5,
+    "empty_lidar": 217
+  },
+  "map_reasons": {
+    "bootstrap": 4,
+    "high_variance": 1,
+    "accepted": 3638,
+    "insufficient_support": 358,
+    "no_support": 61,
+    "degenerate_guard": 87,
+    "unobserved_direction": 4,
+    "persistent_weakness": 1
+  },
+  "camera_headers_without_observation_row": 0,
+  "synchronized_slice_sha256": "204d63724fcbe78e61fa4b081904f82d1ba531a8ad17faa66dc046379f39ec07"
+}

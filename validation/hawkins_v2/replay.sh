@@ -10,7 +10,7 @@ export LD_LIBRARY_PATH="$PWD/.deps/install/lib:$LD_LIBRARY_PATH"
 export PYTHONPATH="$PWD/scripts:$PYTHONPATH"
 set -u
 run_ros() {
-  /usr/bin/python3 src/sa_livo/tests/run_ros_test.py --timeout 1200 -- "$@"
+  /usr/bin/python3 src/yh_livo/tests/run_ros_test.py --timeout 1200 -- "$@"
 }
 case "$1" in
   full|outbound|off)
@@ -20,10 +20,10 @@ case "$1" in
     if [[ "$tag" == outbound ]]; then bag=outbound; fi
     if [[ "$tag" == off ]]; then loop=false; fi
     folder="$OUT/$tag"
-    test -x devel/lib/sa_livo/fastlivo_mapping
+    test -x devel/lib/yh_livo/fastlivo_mapping
     test -s "$OUT/input/$bag.bag"
     mkdir "$folder"
-    args=(sa_livo mapping_livo_loop.launch "params_file:=$OUT/sensor.yaml"
+    args=(yh_livo mapping_livo_loop.launch "params_file:=$OUT/sensor.yaml"
         "camera_params_file:=$OUT/camera.yaml" "direct_bag_path:=$OUT/input/$bag.bag"
         "output_dir:=$folder/mapping" "loop_enabled:=$loop" "seq_name:=hawkins_$tag"
         calibration_id:=hawkins_vlp16_mei)

@@ -1,0 +1,20 @@
+# Optional UZH override for hilti_2021.yaml. Keep the same IMU and cam0.
+common:
+  lid_topic: /livox/lidar
+extrin_calib:
+  # T_imu_livox_frame and inverse(T_imu_cam0) * T_imu_livox_frame.
+  extrinsic_T: [-0.003050707070886, -0.021993853931529, 0.150764152293800]
+  extrinsic_R: [0.999830032290584, 0.017023225563710, -0.007079288185738,
+                0.017141659751669, -0.999708202564759, 0.017019789237732,
+               -0.006787490756361, -0.017138247172505, -0.999830090791974]
+  Rcl: [-0.019969677626982, 0.999637720164975, -0.018045509104636,
+         0.003695438697909, 0.018122784471072, 0.999828939577088,
+         0.999793756585979, 0.019899575532814, -0.004056006078577]
+  Pcl: [0.068187484177466, -0.156471369602604, -0.054018248335382]
+preprocess:
+  lidar_type: 1               # CustomMsg offset_time in nanoseconds.
+  scan_line: 1                # Only line 0 is present in this recording.
+  point_filter_num: 1
+  filter_size_surf: 0.2
+evo:
+  seq_name: UZH_Tracking_Area_Run_2_livox

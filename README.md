@@ -1,108 +1,69 @@
 # LIVO · KISS-Matcher · BTC
 
-ROS 1 工作区，使用 LiDAR、IMU 和相机进行实时里程计估计。BTC 用于建图回环和固定地图重定位的地点检索。重定位时，KISS-Matcher 对候选子图做全局粗配准，small_gicp 在先验地图中精配准，经过独立扫描复核后恢复 SA-LIVO 跟踪。
+ROS 1 Noetic 多传感器里程计、回环建图和固定地图重定位工作区。SA-LIVO 融合激光雷达、IMU 和相机，BTC 检索候选地点，KISS-Matcher 做全局粗配准，small_gicp 精配准后再用独立扫描复核。
 
-**已修复 LIVO 退化增强全开时的建图启动失败与轨迹发散问题。** [Hilti exp18 原始频率回放](#hilti-exp18-走廊退化对照)中，使用 `enhanced:=true` 可完成全程建图，位置 RMSE 为 7.46 cm。
+[数据集与传感器配置](src/yh_livo/config/README.md) · [开发指南](docs/development.md) · [主包源码](src/yh_livo/src/) · [实验与结果索引](validation/README.md) · [系统规格](openspec/specs/)
 
-## 构建
+## 前端设计
 
-构建脚本默认使用 ROS Noetic、GCC 9 和 Python 3。请先安装 ROS 依赖、PCL、OpenCV、Eigen、Sophus 1.22.10、Ceres 2.1.0、small_gicp 和 KISS-Matcher 的依赖。Livox 硬件驱动需要 Livox SDK2，Velodyne 解码工具需要 velodyne_pointcloud。详见[构建脚本](scripts/build_ros1.sh)和[主包依赖](src/sa_livo/CMakeLists.txt)。脚本默认在工作区的 `.deps/install` 下查找 Sophus。
+| 环节 | 实现思路 | 源码 |
+| --- | --- | --- |
+| 运动补偿 | 按 IMU 读数积分得到运动轨迹，结合雷达与 IMU 的外参，逐点补偿采集时刻与更新时刻之间的旋转和平移。 | [IMU_Processing.cpp](src/yh_livo/src/frontend/IMU_Processing.cpp) |
+| 采样策略 | 默认使用体素内点的质心。开启 `closest_to_center_en` 后，可保留距体素中心最近的真实回波及其原始字段。 | [scan_voxel_grid.h](src/yh_livo/include/scan_voxel_grid.h) |
+| 数据关联 | 本格匹配失败后可按距离搜索最多 7 个邻格。首次位姿修正后，可对跨格、残差超限等受影响的点做一次选择性重关联。 | [voxel_map.cpp](src/yh_livo/src/frontend/voxel_map.cpp) |
+| 初始化 | 用 IMU 样本估计重力方向。可选静止窗口同时估计陀螺仪偏置。建图初期几何约束不足时，使用临时地图提供匹配参考。 | [IMU 初始化](src/yh_livo/src/frontend/IMU_Processing.cpp) · [建图启动](src/yh_livo/src/mapper/LIVMapper.cpp) |
+
+**退化恢复**采用独立雷达扫描交叉确认。Hilti 的 `robust_livo:=true` 配置保留质心采样，开启有序邻格搜索，关闭选择性重关联。入图受阻时，系统在 200 ms 内检查两组互不重叠的扫描，同时核对联合估计和雷达自身的方向约束。通过检查的当前切片仍需满足常规入图条件。具体配置和适用范围见 [Hilti 对照实验](docs/experiments/hilti.md)。
+
+## 构建与测试
+
+在仓库根目录执行。默认使用 GCC 9、系统 Python 3 和 Release 构建。需要 ROS Noetic、PCL、OpenCV、Eigen、Sophus 1.22.10、Ceres 2.1.0、small_gicp 和 KISS-Matcher 的依赖。Livox 硬件驱动需要 Livox SDK2，Velodyne 解码工具需要 velodyne_pointcloud。详见[构建脚本](scripts/build_ros1.sh)和[主包依赖](src/yh_livo/CMakeLists.txt)。脚本默认在 `.deps/install` 下查找 Sophus。
 
 ```bash
 ./build.sh
 source /opt/ros/noetic/setup.bash
 source devel/setup.bash
+./test.sh
 ```
 
-## Quad-Easy 建库与 Quad-Medium 冷启动
+`./test.sh -N` 列出测试，`./test.sh -L frontend` 只运行前端回归。涉及 ROS 的集成测试会在本机启动临时 master。
 
-在工作区根目录加载上述环境后，使用同一物理相机 cam0。建图输出目录须为新目录。
+## 选择实验
+
+| 任务 | 运行说明 | 关键入口 |
+| --- | --- | --- |
+| M2DGR gate_01 夜间 LIVO 与真值评测 | [时间换算、标定与 ATE](docs/experiments/m2dgr-gate/README.md) | [m2dgr_gate.launch](src/yh_livo/launch/m2dgr_gate.launch) |
+| NTNU Fyllingsdalen 隧道 LIO | [原始包解码与轨迹检查](docs/experiments/ntnu-tunnel/README.md) | [ntnu_tunnel.launch](src/yh_livo/launch/ntnu_tunnel.launch) |
+| Hilti exp18 走廊退化与入图连续性 | [参数和对照结果](docs/experiments/hilti.md) | [hilti_exp18.launch](src/yh_livo/launch/hilti_exp18.launch) |
+| Batch-LIO 思路在联合前端的验证 | [Hilti 和 NCD 的精度、耗时与复跑步骤](validation/batch_frontend_20261223/README.md) | [配置](src/yh_livo/config/batch/) · [对照脚本](scripts/benchmark_batch_frontend.py) |
+| NCD Quad-Easy 建图与 Medium 冷启动 | [快速入门](docs/experiments/ncd.md) · [验收方案](docs/experiments/ncd-protocol.md) | [ncd.launch](src/yh_livo/launch/ncd.launch) |
+| Hawkins RC2 在线修正里程计和建图 | [运行与逐帧核查](docs/experiments/hawkins-online-mapping.md) | [mapping_long_corridor.launch](src/yh_livo/launch/mapping_long_corridor.launch) · `corridor_mapping:=true` |
+| Hawkins 长走廊建图和重定位 | [数据准备与结论](docs/experiments/hawkins.md) | [hawkins_corridor.launch](src/yh_livo/launch/hawkins_corridor.launch) |
+
+已有 Hilti exp18 数据时，可直接运行两组前端对照。脚本按原始时间戳读包，关闭回环并分别保存轨迹、观测、启动参数和日志。
 
 ```bash
-run_dir="$PWD/src/sa_livo/Log/btc_run"
-bash dataset/ncd/run_ncd_direct.sh easy --camera cam0 --loop --output "$run_dir/easy"
-map="$run_dir/easy/optimized_map.pcd"
-medium=2021-07-01-11-31-35_0-quad-medium
-roslaunch sa_livo ncd.launch camera:=cam0 map_path:="$map" btc_index_path:="$map.btc" \
-  direct_bag_path:="$PWD/dataset/$medium/$medium.bag" output_dir:="$run_dir/medium" \
-  save_relocalization_queries:=true
+OUTPUT_DIR="$PWD/outputs/hilti_$(date +%Y%m%d_%H%M%S)" \
+  bash scripts/run_hilti_frontend.sh livo recommended robust
 ```
 
-建图结束时保存 `optimized_map.pcd`、`optimized_map.pcd.yaml` 和 `optimized_map.pcd.btc`。BTC 文件内含提取配置、描述子、雷达系子图和优化后的六自由度位姿，加载时校验索引内容及对应 PCD。复制地图时请保留这三个文件。
+[14 次前端回放报告](validation/dataset_20261217_1057/README.md)记录了 Hilti 和 NCD 各组的精度与覆盖范围。在 Hilti 上，增强配置改善了退化段相对运动误差和入图连续性，全程位置 RMSE 由 7.148 cm 增至 7.380 cm。其他场景需单独验证。
 
-Quad 离线建图在回环优化完成后读取同一包的 `/os_cloud_node/imu`，利用独立加速度观测和轨迹速度变化估计倾斜及高度残差。高度采用有界的短时预测，单个子图最多调整 10 厘米，倾角最多调整 2°。轨迹、地图、重力元数据和 BTC 位置使用同一组修正，逐子图的改动保存在 `inertial_refinement.csv`。数据缺失、时间断裂或重力方向不一致时保留原图。该设置依赖 Quad 的 Ouster 坐标轴和标定，其他传感器可将 `loop_closure/lidar_imu_topic` 留空。实时重定位只需要原有传感器输入。
+## 工作区
 
-也可用以下命令按 1 倍速回放 Medium，记录 ROS 状态和位姿。该命令会启动独立的 ROS master。
-
-```bash
-/usr/bin/python3 dataset/ncd/run_ncd_localization.py medium "$map" --camera cam0 --output "$run_dir/full_run"
-```
-
-定位启动文件默认自动发现相邻的 `.btc` 文件。选用 `gravity_search` 或 `map_index_path` 时，自动模式保留所选搜索方式。旧地图缺少索引时沿用原有地图搜索。显式指定 BTC 路径时，若索引缺失、损坏、与地图不符或与其他搜索配置冲突，节点会报错。
-
-`btc_top_k` 默认取 5。KISS-Matcher 估计当前雷达到候选子图的变换，结合子图的优化位姿转换到地图系。small_gicp 先用候选子图精配准，再用两次新扫描在固定地图上复核。开启查询记录后，输出目录的 `verification.jsonl` 保存候选子图编号、BTC 得分、配准和复核结果。
-
-候选歧义或复核失败时，节点默认间隔 5 秒重试，每轮最多尝试 3 次。直接读包的 BTC 模式以传感器时间计算重试间隔。订阅 `/localization/status` 查看状态和拒绝原因，`TRACKING` 且 `valid=true` 时使用 `/localization/pose`。可调用 `rosservice call /localization/relocalize` 重新触发。
-
-实时节点在全局搜索期间用降采样点云估计帧间运动，失败时回到原分辨率。查询和复核仍使用原分辨率。跟踪阶段如果相机积压超过默认的 0.2 秒，节点把相邻图像对应的雷达切片合并，保留雷达点和 IMU 观测。只有在新图像已有雷达和 IMU 覆盖时才跳过旧图像，位姿过期保护继续生效。
-
-离线工具 `ncd_motion_match` 在 BTC 搜索完整且出现多个相近地点时，会分别在两帧独立点云上复核每个候选地点。两次复核反推的起始位姿必须一致。比较时未匹配点按对应距离上限计入误差，两帧均领先其他有效候选至少 `ambiguity_rmse`（默认 0.05 米）才接受。平局、仅一帧领先或两帧支持不同地点时仍会拒绝。可在结果 YAML 的 `hypotheses` 中查看各候选的复核记录。
-
-## Hilti exp18 走廊退化对照
-
-### 修复验证
-
-在 `Hilti-2021_exp18_corridor_lower_gallery_2` 原始数据上，两组全开配置均在首个位姿后约 0.15 秒首次写入正式地图。工作区 19 项回归测试全部通过。
-
-| 建图模式 | 修复前允许入图帧数 | 修复后允许入图帧数 | 位置 RMSE | 姿态 RMSE |
-|---|---:|---:|---:|---:|
-| LIVO 退化增强全开 | 0 / 4,154 | 3,390 / 4,154 | 7.46 cm | 1.386° |
-| LIO 退化增强全开 | 0 / 4,088 | 2,672 / 4,088 | 9.00 cm | 1.755° |
-| LIO 仅开启退化保护 | 2 / 4,088 | 4,088 / 4,088 | 10.08 cm | 1.812° |
-
-表中误差来自修复后的无回环轨迹。各组在 766 个共同 IMU 真值时刻插值并做无尺度 SE(3) 对齐。末尾约 22.7 秒缺少真值，未计入评分。另按 LIVO 自身的位姿时刻对齐检查，起步 0.3 秒内有 4 次姿态误差超过 5°，峰值为 5.26°。
-
-### 运行方法
-
-[`hilti_exp18.launch`](src/sa_livo/launch/hilti_exp18.launch) 建图默认启用 [pv10+i900+be0.1+κth0.03 LIO](src/sa_livo/config/hilti_exp18_lio.yaml)。平面方差项乘以 10，用前 900 条 IMU 样本初始化，激光束角误差为 0.1°，平面度比值阈值为 0.03。视觉仍按原始图像时刻运行并切分点云，联合更新中的视觉权重为零。传入 `map_path` 的已有地图定位流程沿用原配置。
-
-在工作区根目录加载 ROS 环境后，直接读取原始 bag。各组保留 cam0、PandarXT-32 和 IMU 的原始消息与采集时间，沿用标定时差，关闭回环。`img_rate_hz=0` 表示关闭相机限频。
-
-```bash
-bag="$PWD/data/Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag"
-output="$PWD/src/sa_livo/Log/exp18_$(date +%Y%m%d_%H%M%S)"
-run_exp18() {
-  local name="$1"
-  shift
-  roslaunch sa_livo hilti_exp18.launch direct_bag_path:="$bag" output_dir:="$output/$name" \
-    loop_enabled:=false record_observations:=true "$@"
-}
-run_exp18 enhanced enhanced:=true
-# 可选对照
-run_exp18 lio
-run_exp18 lio_enhanced lio_only:=true enhanced:=true
-run_exp18 baseline lio_only:=false
-run_exp18 visual frontend_profile_file:="$PWD/src/sa_livo/config/hilti_exp18_visual.yaml"
-```
-
-检查日志中的 `[ DIRECT BAG ] finished` 和 `[ CAMERA INPUT ]`，本包应读入 4,376 张 cam0 图像、1,094 帧雷达和 43,656 条 IMU，且 `rate_filtered`、`queue_evictions` 均为零。初始化和缺少有效雷达点的图像时刻记录在 `rejected_observations.csv`。
-
-`enhanced:=true` 单独使用时在原始 LIVO 参数上加载[退化增强配置](src/sa_livo/config/hilti_exp18_degeneracy.yaml)。同时指定 `lio_only:=true` 可保留上述 LIO 参数并叠加增强配置。`frontend_profile_file` 可替换增强配置，例如上面的 `visual` 仅开启[局部视觉质量评估](src/sa_livo/config/hilti_exp18_visual.yaml)。方向求解优先于相对先验和自适应阈值，两者不会叠加放大方向门控。
-
-方向模式在启动阶段把之前的雷达切片暂存于独立索引，最长 0.5 秒、最多 32 个切片。时间回退或惯性传播中断后，旧索引不能再用于匹配。后续观测通过几何支持、可观测性和方差检查才写入正式地图，之前暂存的点不会补写。可通过 `observations.csv` 的 `admitted`、`reason` 与 `livo_quality.csv` 的 `map_blocked` 核对。
-
-纯 LIO 下，视觉权重为零不会被计作视觉失效。LIVO 起步时仍融合有效的视觉信息，首次成功使用达到质量阈值的视觉观测后，低视觉质量才参与退化保护。完全缺少观测时，启用姿态保持的系统会保留当前时刻的 IMU 姿态预测，避免转弯时反复恢复旧朝向。
-
-## Hawkins Long Corridor
-
-- [启动文件](src/sa_livo/launch/hawkins_corridor.launch)和[数据准备与回放说明](validation/hawkins_v2/README.md)
-- [离线建图与重定位报告](validation/hawkins_v2/degenerate_report.md)和[后续漂移分析](validation/hawkins_drift/README.md)
-- [系统规格](openspec/specs)和[变更归档](openspec/changes/archive)
-
-正式批次在 0.5 m、5° 的全局精度和连续跟踪要求下，四组冷启动均未通过。结果仅覆盖这次 Hawkins 采集。
+| 目录 | 内容 |
+| --- | --- |
+| [src/yh_livo/](src/yh_livo/) | 主包的实现、公开头文件、ROS 消息、配置、启动文件和测试 |
+| [src/](src/) 下其他包 | BTC、KISS-Matcher、Livox 驱动和视觉工具库 |
+| [scripts/](scripts/README.md) | 构建、回放、数据检查和评分入口 |
+| [docs/](docs/development.md) · [openspec/](openspec/) | 开发指南、[参考论文](docs/papers/DALIO.pdf)、实验方法、系统规格和变更归档 |
+| [data/](data/README.md) | 原始数据、预处理后的回放输入、真值与标定 |
+| `logs/` · `outputs/` · `src/yh_livo/Log/` | 本地实验批次、指定输出和节点共享调试文件。轨迹、地图和评分跟随各批次保存 |
+| `.deps/` · `build/` · `devel/` | 本地依赖、当前工作区的构建目录与 ROS 运行环境 |
+| [validation/](validation/README.md) | 按实验批次保留的报告、验证脚本和证据清单 |
 
 ## 复现实验所需文件
 
-仓库包含源码、配置、测试、输入清单和报告。原始及转换后的 ROS bag、生成的地图与索引、完整回放记录和本地构建依赖需单独准备。实验文档中的数据路径对应原工作区。
+仓库包含源码、配置、测试、输入清单和报告。原始及转换后的 ROS bag、生成的地图与索引、完整回放记录和本地构建依赖需单独准备。实验文档中的历史数据路径对应原工作区。
 
-历史批次的输入清单锁定了文件摘要和绝对路径 `/home/hyh/salivov1`。在其他路径运行 `test_degenerate_input_boundary` 会触发路径校验。复核该批次时请按原路径恢复输入。缺少旧回放结果时，`test_original_scores_preserved` 会跳过。
+Hawkins 历史批次的输入清单锁定了文件摘要和绝对路径 `/home/hyh/salivov1`。在其他路径运行 `test_degenerate_input_boundary` 会触发路径校验。复核该批次时请按原路径恢复输入。缺少旧回放结果时，`test_original_scores_preserved` 会跳过。

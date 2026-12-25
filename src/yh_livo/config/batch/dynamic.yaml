@@ -1,0 +1,5 @@
+lio:
+  batch_profile_en: true
+  dynamic_parallel_en: true
+  parallel_min_points: 128
+  parallel_full_points: 1024

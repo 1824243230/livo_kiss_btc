@@ -18,7 +18,7 @@ import ncd_medium as medium
 from ncd_inputs import SEQUENCES, inspect_bag, select_starts, sensor_profile
 
 ROOT=Path(__file__).resolve().parents[1]
-CONFIG=ROOT/'src/sa_livo/config'
+CONFIG=ROOT/'src/yh_livo/config'
 DATA_ERRORS=(OSError,ValueError,KeyError,TypeError,IndexError)
 
 
@@ -29,7 +29,7 @@ def sensor_env():
 
 
 def launch_args(cam,path,bag=None,loop=False,prior=None,sim=False,tracking_image_rate_hz=None):
-    args = ['roslaunch','sa_livo','ncd.launch','camera:='+cam,'output_dir:='+str(path),
+    args = ['roslaunch','yh_livo','ncd.launch','camera:='+cam,'output_dir:='+str(path),
             'loop_enabled:='+str(loop).lower(),'map_path:='+str(prior or ''),
             'direct_bag_path:='+str(bag or ''),'use_sim_time:='+str(sim).lower()]
     if tracking_image_rate_hz is not None:
@@ -74,7 +74,7 @@ def bind_protocol(run,m,output):
 
 def source_identity():
     files=[]
-    for pkg in ('sa_livo','btc_descriptor','kiss_matcher','rpg_vikit'):
+    for pkg in ('yh_livo','btc_descriptor','kiss_matcher','rpg_vikit'):
         for p in sorted((ROOT/'src'/pkg).rglob('*')):
             if p.suffix in ('.h','.hpp','.cpp','.cc','.cmake') or p.name=='CMakeLists.txt':
                 if 'Log' not in p.parts and p.is_file():
@@ -110,7 +110,7 @@ def prepare(args):
                 CONFIG/'btc_loop.yaml',CONFIG/'localization.yaml',ROOT/'src/btc_descriptor/config/config_indoor.yaml',
                 ROOT/'src/btc_descriptor/config/config_relocalization.yaml']
     for name in ('ncd','localization','mapping_livo_loop'):
-        files_used.append(ROOT/'src/sa_livo/launch'/(name+'.launch'))
+        files_used.append(ROOT/'src/yh_livo/launch'/(name+'.launch'))
     for p in files_used: register(p)
     # Use Base reference for independent route segmentation; retain its convention explicitly.
     raw={k:c.read_gt(v['gt'],np.eye(4)) for k,v in sequences.items()}
@@ -311,7 +311,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='stage',required=True)
     prep=sub.add_parser('prepare')
-    prep.add_argument('--dataset',type=Path,default=ROOT/'dataset')
+    prep.add_argument('--dataset',type=Path,default=ROOT/'data')
     prep.add_argument('--rig',type=Path,default=ROOT/'.deps/src/halo_description/urdf/halo.urdf.xacro')
     prep.add_argument('--camera',choices=['cam0','cam3'],default='cam0')
     prep.add_argument('--split',help='absolute Easy second lap start, seconds')

@@ -25,7 +25,7 @@ for name,header in [('observations',1),('trajectory',0)]:
     manifest[name]=str(f)
     manifest['sha256'][name]=digest(f)
 save(fixture/'manifest.json',manifest)
-cmd=['devel/lib/sa_livo/offline_mapping','--manifest',str(fixture/'manifest.json'),
+cmd=['devel/lib/yh_livo/offline_mapping','--manifest',str(fixture/'manifest.json'),
      '--output',str(fixture/'mapping')]
 run=subprocess.run(cmd,capture_output=True,text=True)
 print(run.stderr,flush=True)

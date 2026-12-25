@@ -1,0 +1,14 @@
+# UZH_Tracking_Area_Run_2, sensors.cam0, Kannala-Brandt with four theta coefficients.
+camera:
+  model: EquidistantCamera
+  width: 1440
+  height: 1080
+  scale: 1.0
+  fx: 701.6682111281
+  fy: 701.55526909
+  cx: 703.6097253263
+  cy: 530.4665279367
+  k1: -0.0395909069
+  k2: -0.0041727433
+  k3: 0.0030288415
+  k4: -0.0012784168

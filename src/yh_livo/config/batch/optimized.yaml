@@ -1,0 +1,6 @@
+lio:
+  batch_profile_en: true
+  dynamic_parallel_en: true
+  reuse_workspace_en: true
+  query_cache_en: true
+  compact_support_en: true

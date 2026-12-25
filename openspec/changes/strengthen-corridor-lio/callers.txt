@@ -1,0 +1,124 @@
+scripts/test_evaluate_hawkins.py:185:        h.bind_states([state,pub,tf],1)
+scripts/test_evaluate_hawkins.py:189:                h.bind_states(invalid,1)
+scripts/hawkins_recovery.py:213:        bind_states(trace,len(events))
+scripts/hawkins_recovery.py:216:            verify_payload(row)
+scripts/hawkins_recovery.py:240:def capture(out, group, info, suffix=None):
+scripts/hawkins_recovery.py:474:def bind_states(trace,count):
+scripts/hawkins_recovery.py:495:def verify_payload(row):
+scripts/hawkins_recovery.py:524:    bind_states(trace,2756)
+scripts/hawkins_recovery.py:530:        verify_payload(x)
+scripts/hawkins_recovery.py:685:        capture(out,'J',dict(info,suffix=variant),suffix=variant)
+scripts/hawkins_recovery.py:702:        capture(out,args.group,info)
+src/yh_livo/include/sa_vio.h:163:  void advanceWindow(const cv::Mat &img, const StatesGroup &x,
+src/yh_livo/include/corridor_recovery.h:4:#include "recovery_inputs.h"
+src/yh_livo/include/voxel_map.h:466:  void JointStateEstimation(StatesGroup &state_propagat, const InfoForm6 *vis_info, double q,
+src/yh_livo/include/LIVMapper.h:91:  bool commitEstimate();
+src/yh_livo/include/LIVMapper.h:93:  void admitFrame(bool insert=true);
+src/yh_livo/include/LIVMapper.h:461:  void initializeRecovery(const VoxelMapConfig&);
+src/yh_livo/include/saif.h:153:FusedInfo6 saifObservable(const PlaneSupport6& geometry, const InfoForm6& visual,
+src/yh_livo/include/preprocess.h:137:#include "recovery_inputs.h"
+src/yh_livo/include/preprocess.h:144:  yh_livo::RecoveryInputs *recovery_inputs=nullptr;
+src/yh_livo/include/IMU_Processing.h:24:#include "recovery_inputs.h"
+src/yh_livo/include/IMU_Processing.h:43:  Eigen::MatrixXd recovery_transition;
+src/yh_livo/tests/recovery_mask_test.cpp:33:  vio.advanceWindow(image,x,{anchor},1.);
+src/yh_livo/tests/estimation_result_test.cpp:5:#include "recovery_inputs_test.h"
+src/yh_livo/tests/estimation_result_test.cpp:37:  return saifObservable(geometry,v,1.,prior,1.,2.*scale);
+src/yh_livo/tests/estimation_result_test.cpp:84:  auto no_end=saifObservable(support,InfoForm6{},0.,P,1.,2.);
+src/yh_livo/tests/estimation_result_test.cpp:91:  auto with_end=saifObservable(support,InfoForm6{},0.,P,1.,2.);
+src/yh_livo/tests/estimation_result_test.cpp:110:  REQUIRE(!mapper->commitEstimate());
+src/yh_livo/tests/estimation_result_test.cpp:117:  REQUIRE(!mapper->commitEstimate());
+src/yh_livo/tests/estimation_result_test.cpp:144:    for(int k=0;k<copies;++k)vio.advanceWindow(reference,state,anchors,10.+.1*k);
+src/yh_livo/tests/estimation_result_test.cpp:157:    auto a=saifObservable(PlaneSupport6{},lost,q,Matrix6::Identity(),1.,2.);
+src/yh_livo/tests/estimation_result_test.cpp:158:    auto b=saifObservable(PlaneSupport6{},InfoForm6{},0.,Matrix6::Identity(),1.,2.);
+src/yh_livo/tests/estimation_result_test.cpp:168:  mismatched.advanceWindow(reference,state,anchors,10.);
+src/yh_livo/tests/estimation_result_test.cpp:189:    vio.advanceWindow(reference,state,anchors,10.);
+src/yh_livo/tests/estimation_result_test.cpp:235:  bounded.advanceWindow(reference,state,anchors,10.);
+src/yh_livo/tests/estimation_result_test.cpp:236:  bounded.advanceWindow(reference,state,{},10.1);
+src/yh_livo/tests/estimation_result_test.cpp:237:  bounded.advanceWindow(cv::Mat::zeros(reference.size(),CV_8UC1),state,anchors,10.15);
+src/yh_livo/tests/estimation_result_test.cpp:243:  bounded.advanceWindow(reference,state,anchors,11.);
+src/yh_livo/tests/estimation_result_test.cpp:249:  bounded.advanceWindow(reference,state,anchors,12.);
+src/yh_livo/tests/estimation_result_test.cpp:251:  bounded.advanceWindow(reference,state,{},12.4);
+src/yh_livo/tests/estimation_result_test.cpp:256:  bounded.advanceWindow(reference,state,anchors,13.);
+src/yh_livo/tests/estimation_result_test.cpp:257:  bounded.advanceWindow(reference,state,anchors,13.4);
+src/yh_livo/tests/estimation_result_test.cpp:271:  tracker->sa_vio->advanceWindow(reference,state,anchors,15.);
+src/yh_livo/tests/estimation_result_test.cpp:302:  for(double t:{9.,10.}) vio.advanceWindow(image,mapper->_state,{anchor},t);
+src/yh_livo/tests/estimation_result_test.cpp:379:      m.JointStateEstimation(mapper->state_propagat,camera,q,ready);
+src/yh_livo/tests/estimation_result_test.cpp:430:  const auto fused=saifObservable(geometry,visual,1.,P,1.,2.,.25);
+src/yh_livo/tests/estimation_result_test.cpp:434:  const auto laser=saifObservable(geometry,visual,0.,P,4.,2.,.25);
+src/yh_livo/tests/estimation_result_test.cpp:463:    mapper->admitFrame(schedule);
+src/yh_livo/tests/estimation_result_test.cpp:666:  m.JointStateEstimation(prior,&visual,1.);
+src/yh_livo/tests/estimation_result_test.cpp:671:  m.JointStateEstimation(prior,&visual,1.);
+src/yh_livo/tests/estimation_result_test.cpp:675:  m.JointStateEstimation(prior,&visual,1.);
+src/yh_livo/tests/estimation_result_test.cpp:679:  m.JointStateEstimation(prior,&visual,1.,true,true);
+src/yh_livo/tests/estimation_result_test.cpp:683:  m.JointStateEstimation(prior,&visual,1.);
+src/yh_livo/tests/estimation_result_test.cpp:746:  auto a=saifObservable(base,InfoForm6{},0.,marginal,1.,2.);
+src/yh_livo/tests/estimation_result_test.cpp:747:  auto b=saifObservable(compact,InfoForm6{},0.,marginal,1.,2.);
+src/yh_livo/tests/estimation_result_test.cpp:774:  m.JointStateEstimation(prior,&visual,1.,false,true);
+src/yh_livo/tests/estimation_result_test.cpp:776:  m.JointStateEstimation(prior,&visual,1.,false);
+src/yh_livo/tests/estimation_result_test.cpp:778:  m.JointStateEstimation(prior,&visual,.01,true);
+src/yh_livo/tests/estimation_result_test.cpp:780:  m.JointStateEstimation(prior,&visual,.13,true);
+src/yh_livo/tests/estimation_result_test.cpp:782:  m.JointStateEstimation(prior,&visual,1.);
+src/yh_livo/tests/estimation_result_test.cpp:805:    m.JointStateEstimation(mapper->state_propagat,&visual,1.);
+src/yh_livo/tests/estimation_result_test.cpp:838:    m.JointStateEstimation(mapper->state_propagat,&visual,1.);
+src/yh_livo/tests/estimation_result_test.cpp:886:    mapper->voxelmap_manager->JointStateEstimation(mapper->state_propagat,&visual,1.);
+src/yh_livo/tests/recovery_inputs_test.h:2:#include "recovery_inputs.h"
+src/yh_livo/tests/mapper_fixture.h:40:  mapper.voxelmap_manager->JointStateEstimation(mapper.state_propagat,&visual,1.);
+src/yh_livo/src/frontend/IMU_Processing.cpp:397:  if(recovery_echoes) recovery_transition.setIdentity(DIM_STATE,DIM_STATE);
+src/yh_livo/src/frontend/IMU_Processing.cpp:554:      if(recovery_echoes) recovery_transition=(F_x*recovery_transition).eval();
+src/yh_livo/src/frontend/saif.cpp:186:FusedInfo6 saifObservable(const PlaneSupport6& geometry, const InfoForm6& visual,
+src/yh_livo/tests/replay_runtime_test.cpp:66:    REQUIRE(mapper->commitEstimate());
+src/yh_livo/tests/replay_runtime_test.cpp:91:  REQUIRE(mapper->commitEstimate());
+src/yh_livo/tests/replay_runtime_test.cpp:112:  REQUIRE(!mapper->commitEstimate());
+src/yh_livo/tests/replay_runtime_test.cpp:663:  mapper->admitFrame();
+src/yh_livo/tests/replay_runtime_test.cpp:669:  REQUIRE(!mapper->commitEstimate());
+src/yh_livo/tests/replay_runtime_test.cpp:709:    REQUIRE(mapper->commitEstimate());
+src/yh_livo/tests/replay_runtime_test.cpp:715:    mapper->admitFrame();
+src/yh_livo/tests/replay_runtime_test.cpp:780:      REQUIRE(mapper->commitEstimate());
+src/yh_livo/tests/replay_runtime_test.cpp:781:      mapper->admitFrame();
+src/yh_livo/tests/replay_runtime_test.cpp:795:      REQUIRE(!mapper->commitEstimate());
+src/yh_livo/tests/replay_runtime_test.cpp:833:    REQUIRE(mapper->commitEstimate());
+src/yh_livo/tests/replay_runtime_test.cpp:841:    mapper->admitFrame();
+src/yh_livo/tests/replay_runtime_test.cpp:888:  mapper->sa_vio->advanceWindow(raw,mapper->_state,{point},10.);
+src/yh_livo/src/frontend/preprocess.cpp:511:      if(recovery_inputs && given_offset_time && point_filter_num==3 && i%3==1 &&
+src/yh_livo/src/frontend/preprocess.cpp:514:        recovery_inputs->append({scan,uint64_t(i),p.ring,int64_t(scan)+std::llround(double(p.time)*velodyne_time_scale*1.e6),
+src/yh_livo/src/frontend/preprocess.cpp:534:          if(recovery_inputs && given_offset_time)
+src/yh_livo/src/frontend/preprocess.cpp:535:            recovery_inputs->regular[msg->header.stamp.toNSec()].emplace_back(added_pt.curvature,i);
+src/yh_livo/src/frontend/preprocess.cpp:543:  if(recovery_inputs) recovery_inputs->sortScan(msg->header.stamp.toNSec());
+src/yh_livo/src/frontend/sa_vio.cpp:975:void SAVioManager::advanceWindow(const cv::Mat &img, const StatesGroup &x,
+src/yh_livo/tests/recovery_runtime_test.h:3:#include "recovery_inputs.h"
+src/yh_livo/tests/recovery_runtime_test.h:66:    REQUIRE(shadow.recovery_ && shadow.recovery_->config.enabled());
+src/yh_livo/src/frontend/voxel_map.cpp:900:void VoxelMapManager::JointStateEstimation(StatesGroup &state_propagat, const InfoForm6 *vis_info, double q,
+src/yh_livo/src/frontend/voxel_map.cpp:1382:        saifObservable(support,LambdaV_iter,q_used,marginal,config_setting_.observability_tau_,2.,frame_lidar_info_scale) :
+src/yh_livo/src/mapper/LIVMapper.cpp:114:  initializeRecovery(voxel_config);
+src/yh_livo/src/mapper/LIVMapper.cpp:686:  if(recovery_ && result!=ImuProcess::Result::Propagated) recovery_->reset();
+src/yh_livo/src/mapper/LIVMapper.cpp:719:    m.JointStateEstimation(state_propagat,visual,q,monitor_visual);
+src/yh_livo/src/mapper/LIVMapper.cpp:725:    m.JointStateEstimation(state_propagat,visual,q,monitor_visual,true,provisional_map_.get());
+src/yh_livo/src/mapper/LIVMapper.cpp:736:  try { m.JointStateEstimation(state_propagat,visual,q,monitor_visual,true); }
+src/yh_livo/src/mapper/LIVMapper.cpp:783:void LIVMapper::admitFrame(bool insert)
+src/yh_livo/src/mapper/LIVMapper.cpp:867:bool LIVMapper::commitEstimate()
+src/yh_livo/src/mapper/LIVMapper.cpp:1168:  if (!commitEstimate()) {
+src/yh_livo/src/mapper/LIVMapper.cpp:1174:  if(recovery_) recovery_->committed=ros::SteadyTime::now().toNSec();
+src/yh_livo/src/mapper/LIVMapper.cpp:1339:    admitFrame(vel_ok && (map_insert_every_ <= 1 || (map_insert_counter_ % map_insert_every_) == 0));
+src/yh_livo/src/mapper/LIVMapper.cpp:1391:  sa_vio->advanceWindow(img_cur, _state, *visual_pv, LidarMeasures.measures.back().vio_time);
+src/yh_livo/src/mapper/LIVMapper.cpp:1395:    sa_vio2->advanceWindow(img2_cur_, _state, *visual_pv, LidarMeasures.measures.back().vio_time);
+src/yh_livo/src/mapper/LIVMapper.cpp:1579:  if (!commitEstimate() || !checkLocalizationQuality(false)) return;
+src/yh_livo/src/mapper/LIVMapper.cpp:1627:  admitFrame();
+src/yh_livo/src/mapper/LIVMapper.cpp:2528:    if(recovery_) {recovery_->inputs.clear(); ++recovery_->input_epoch;}
+src/yh_livo/src/mapper/LIVMapper.cpp:2538:  const auto mark=recovery_ ? recovery_->inputs.checkpoint() : 0;
+src/yh_livo/src/mapper/LIVMapper.cpp:2541:  if(!ptr || ptr->size()<2) { if(recovery_) recovery_->inputs.rollback(mark); mtx_buffer.unlock(); return; }
+src/yh_livo/src/mapper/LIVMapper.cpp:2737:      if(recovery_) ++recovery_->input_epoch;
+src/yh_livo/src/mapper/LIVMapperRecovery.cpp:32:void LIVMapper::initializeRecovery(const VoxelMapConfig& voxel) {
+src/yh_livo/src/mapper/LIVMapperRecovery.cpp:66:  p_pre->recovery_inputs=&r->inputs;
+src/yh_livo/src/mapper/LIVMapperRecovery.cpp:318:  if(!trial.window.propagate(p.cov,p_imu->recovery_transition,
+src/yh_livo/tests/localization_runtime_test.cpp:301:    REQUIRE(!m2->commitEstimate());
+src/yh_livo/tests/localization_runtime_test.cpp:343:    REQUIRE(mapper->commitEstimate()==!pending);
+src/yh_livo/tests/localization_runtime_test.cpp:453:      REQUIRE(m->commitEstimate());
+src/yh_livo/tests/localization_runtime_test.cpp:761:  REQUIRE(mapper->commitEstimate() && mapper->estimate_generation_ > 0);
+
+## 核查结论
+
+基线 sensor-input、mapping-odometry、hawkins-evaluation 与最近两项归档有重叠。沿用主传感器三路时钟、关闭路径、原有准入和外部评分。未找到 todo.md。现行设计、提案与评审定稿一致。以下结论适用于上方逐行调用清单。
+- 现有与测试中的 saifObservable、JointStateEstimation、RecoveryWindow、advanceWindow 签名与缺省语义保留，新观测从私有会话进入。不扩展固定定位、NCD 和离线直读。
+- LIVMapper 的三条引导关联共用一次传播，正式提交和地图准入各自校验，视觉建参考和零贡献开关分别适配。禁用时旧恢复输入与转移矩阵接线保持原状。
+- 原 capture、verify_payload、bind_states 和 trial 调用不改变旧分组。独立冻结新采集器，沿用外部消息校验、时间隔离和评分。
+- 未触发超出 scope-large 的变动。全量测试与线上影子核验用于验证兼容性。

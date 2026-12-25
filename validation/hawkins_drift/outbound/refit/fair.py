@@ -2,7 +2,7 @@ from pathlib import Path
 import difflib
 work=Path(__file__).resolve().parent
 root=work.parents[3]
-source=root/'src/sa_livo/src/offline_factors.cpp'
+source=root/'src/yh_livo/src/offline/offline_factors.cpp'
 orig=source.read_text()
 s=orig.replace('#include <array>','#include <array>\n#include <iostream>')
 def sub(key,new):
@@ -37,6 +37,6 @@ sub('      double value;\n      if(!graph.Evaluate({},&value', '''      Vec3 tri
       }
       double value;
       if(!graph.Evaluate({},&value''')
-patch=''.join(difflib.unified_diff(orig.splitlines(True),s.splitlines(True),'a/src/sa_livo/src/offline_factors.cpp','b/src/sa_livo/src/offline_factors.cpp'))
+patch=''.join(difflib.unified_diff(orig.splitlines(True),s.splitlines(True),'a/src/yh_livo/src/offline/offline_factors.cpp','b/src/yh_livo/src/offline/offline_factors.cpp'))
 (work/'fair.patch').write_text(patch)
 (work/'offline_factors.cpp').write_text(s.replace('options.num_threads=2;','options.num_threads=1;'))

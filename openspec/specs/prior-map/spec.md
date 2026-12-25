@@ -4,7 +4,7 @@
 
 约定建图与定位之间交换的 PCD 和 YAML 格式，以及定位会话对先验点云和体素地图的使用方式。
 
-实现与场景依据见 [地图导出](../../../src/sa_livo/src/LIVMapper.cpp)、[元数据生成与地图发布](../../../src/sa_livo/src/LIVMapperLocalization.cpp)、[先验地图读取](../../../src/sa_livo/src/localization_map.cpp)、[体素地图](../../../src/sa_livo/src/voxel_map.cpp) 和 [元数据、外参与地图不变性测试](../../../src/sa_livo/tests/relocalization_pipeline_test.cpp)。
+实现与场景依据见 [地图导出](../../../src/yh_livo/src/mapper/LIVMapper.cpp)、[元数据生成与地图发布](../../../src/yh_livo/src/mapper/LIVMapperLocalization.cpp)、[先验地图读取](../../../src/yh_livo/src/localization/localization_map.cpp)、[体素地图](../../../src/yh_livo/src/frontend/voxel_map.cpp) 和 [元数据、外参与地图不变性测试](../../../src/yh_livo/tests/relocalization_pipeline_test.cpp)。
 
 ## Requirements
 

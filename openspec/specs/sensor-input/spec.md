@@ -4,7 +4,7 @@
 
 为建图和固定地图定位接收 ROS 1 传感器消息，以传感器时间组织点云、惯性测量和图像。
 
-实现与场景依据见 [LIVMapper.cpp](../../../src/sa_livo/src/LIVMapper.cpp)、[preprocess.cpp](../../../src/sa_livo/src/preprocess.cpp)、[相机加载器](../../../src/sa_livo/include/camera_loader.h)、[NCD 配置](../../../src/sa_livo/config/ncd.yaml) 和 [回放同步测试](../../../src/sa_livo/tests/replay_runtime_test.cpp)。
+实现与场景依据见 [LIVMapper.cpp](../../../src/yh_livo/src/mapper/LIVMapper.cpp)、[preprocess.cpp](../../../src/yh_livo/src/frontend/preprocess.cpp)、[相机加载器](../../../src/yh_livo/include/camera_loader.h)、[NCD 配置](../../../src/yh_livo/config/ncd.yaml) 和 [回放同步测试](../../../src/yh_livo/tests/replay_runtime_test.cpp)。
 
 ## Requirements
 

@@ -1,0 +1,3 @@
+lio:
+  batch_profile_en: true
+  query_cache_en: true

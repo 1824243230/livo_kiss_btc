@@ -1,7 +1,7 @@
 """Exercise the actual offline error writer with an embedded multi-line diagnostic."""
 from pathlib import Path
 import tempfile, subprocess, yaml
-exe = Path('devel/lib/sa_livo/offline_mapping')
+exe = Path('devel/lib/yh_livo/offline_mapping')
 with tempfile.TemporaryDirectory() as tmp:
     group = Path(tmp)
     # A missing bag raises a filesystem error including the missing path.

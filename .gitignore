@@ -35,15 +35,16 @@ CMakeUserPresets.json
 *.dll
 *.exe
 *.out
-/src/sa_livo/tests/saif_test
-/src/sa_livo/tests/adaptive_voxel_map_v2_test
+/src/yh_livo/tests/saif_test
+/src/yh_livo/tests/adaptive_voxel_map_v2_test
 
 # Downloaded / installed dependencies and ROS runtime files
 /.deps/
 /.ros/
 /log/
 /logs/
-/src/sa_livo/Log/
+/src/yh_livo/Log/
+/outputs/
 *.log
 
 # Sensor recordings and generated point clouds
@@ -67,12 +68,12 @@ venv/
 .vscode/ipch/
 *.swp
 *.swo
+*.cmake.orig
 *~
 .DS_Store
 Thumbs.db
 
-# NCD helper scripts are tracked separately from the dataset
-/dataset/*
-!/dataset/ncd/
+# Local data. Keep the index and the compatibility link to the NCD commands.
 /data/*
-!/data/ncd/
+!/data/README.md
+!/data/ncd

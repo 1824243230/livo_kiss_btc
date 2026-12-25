@@ -14,7 +14,7 @@ cleanup_probe() {
 }
 trap cleanup_probe EXIT
 query="$1/queries/$2.pcd"
-g++-9 -fno-access-control -O1 -std=c++17 -Isrc/sa_livo/include "$here/new_wall.cpp" \
+g++-9 -fno-access-control -O1 -std=c++17 -Isrc/yh_livo/include "$here/new_wall.cpp" \
     -Ldevel/lib -llocalization $(pkg-config --cflags --libs pcl_io-1.10) -o "$tmp/probe"
 /usr/bin/python3 -B "$here/wall_replay.py" "$1" "$2" "$3" > "$tmp/near.bin"
 "$tmp/probe" "$query" < "$tmp/near.bin"

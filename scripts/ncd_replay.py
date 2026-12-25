@@ -86,7 +86,7 @@ def capture(run,trial,query='medium',prior=None,launch_command=None,on_ready=Non
     import rospy
     import rosgraph
     from rosgraph_msgs.msg import Clock
-    from sa_livo.msg import LocalizationStatus,LocalizationProgress
+    from yh_livo.msg import LocalizationStatus,LocalizationProgress
     from geometry_msgs.msg import PoseWithCovarianceStamped
     from std_srvs.srv import SetBool
     import evaluate_ncd as cli

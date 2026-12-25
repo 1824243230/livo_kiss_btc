@@ -22,8 +22,8 @@ sys.path.insert(0,str(ROOT/'scripts'))
 
 def programs():
     targets = [HERE/name for name in ('degenerate_contract.py','run_degenerate.py','score_degenerate.py')]
-    targets += [ROOT/'src/sa_livo/launch/localization.launch',dc.old.OLD,dc.LOCK,ROOT/'src/sa_livo/tests/run_ros_test.py']
-    targets.extend([HERE/'prepare.py',ROOT/'src/sa_livo/launch/mapping_livo_loop.launch'])
+    targets += [ROOT/'src/yh_livo/launch/localization.launch',dc.old.OLD,dc.LOCK,ROOT/'src/yh_livo/tests/run_ros_test.py']
+    targets.extend([HERE/'prepare.py',ROOT/'src/yh_livo/launch/mapping_livo_loop.launch'])
     require(all(f.is_file() for f in targets),'missing required program')
     # Hash the discovered files. Only the two OpenSpec locks keep their
     # original manifest keys when their changes move into dated archives.
@@ -71,7 +71,7 @@ def check(root):
 BASE, POST = dc.BASE, dc.POST
 MANIFEST = BASE/'C/manifest.json'
 B_RAW = BASE/'B/mapping/raw_trajectory.tum'
-OFFLINE = str(LIB/'sa_livo/offline_mapping')
+OFFLINE = str(LIB/'yh_livo/offline_mapping')
 FROZEN = ('C1f','C2','C3v','C3n')
 
 
@@ -271,7 +271,7 @@ def mapping(root):
     return result['exit']
 
 def launch_args(name,prior,trial,profile):
-    return ['roslaunch','sa_livo','localization.launch','map_path:='+str(prior),'calibration_id:='+RIG,
+    return ['roslaunch','yh_livo','localization.launch','map_path:='+str(prior),'calibration_id:='+RIG,
             'sensor_params_file:='+str(trial/'sensor.yaml'),'camera_params_file:='+str(HERE/'camera.yaml'),
             'localization_overrides_file:='+str(profile),'motion_query:='+str(TRIALS[name][2]).lower(),
             'use_sim_time:=true','output_dir:='+str(trial)]
@@ -316,7 +316,7 @@ def take(folder,name):
 def prepare_assets(root,label):
     out = new_run(root/'localization'/label/'assets')
     folder = BASE/'C/mapping' if label=='C' else root/'mapping/C5/mapping'
-    command = isolated(out,[folder])+[LIB/'sa_livo/build_map_index',MANIFEST,folder,
+    command = isolated(out,[folder])+[LIB/'yh_livo/build_map_index',MANIFEST,folder,
                                      out/'outbound.idx','--evidence',out/'outbound.rays']
     require(invoke(out/'build.log',command)==0,'failed to build '+label+' index')
     save(out/'binding.json',dc.assets_for(root,label))

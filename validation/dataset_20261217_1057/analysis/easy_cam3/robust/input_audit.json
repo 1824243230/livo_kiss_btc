@@ -1,0 +1,48 @@
+{
+  "reference": "provenance/easy_cam3_input.json",
+  "mapper": {
+    "camera": {
+      "count": 5970,
+      "first_ns": 1625132068969426048,
+      "last_ns": 1625132267925802087,
+      "stamp_hash": 8678592172245746234
+    },
+    "lidar": {
+      "count": 1991,
+      "first_ns": 1625132068858555136,
+      "last_ns": 1625132267841358592,
+      "stamp_hash": 15362914495073351591
+    },
+    "imu": {
+      "count": 39763,
+      "first_ns": 1625132068984817348,
+      "last_ns": 1625132267994203087,
+      "stamp_hash": 3724490642776428539
+    }
+  },
+  "mapper_matches_bag": {
+    "camera": true,
+    "lidar": true,
+    "imu": true
+  },
+  "camera_admission": {
+    "queued": 5970,
+    "rate_filtered": 0,
+    "queue_evictions": 0
+  },
+  "all_camera_frames_queued": true,
+  "native_input": true,
+  "verified_unsolved_tail_ns": [],
+  "camera_event_hash_verified": true,
+  "initialization_and_rejections": {
+    "initializing": 6
+  },
+  "map_reasons": {
+    "bootstrap": 3,
+    "accepted": 5959,
+    "no_support": 1,
+    "insufficient_support": 1
+  },
+  "camera_headers_without_observation_row": 0,
+  "synchronized_slice_sha256": "ded4619aac7a921be6931d192a8fa5a5fd0110d2eb7b9b348ef18a2b02fd9d26"
+}

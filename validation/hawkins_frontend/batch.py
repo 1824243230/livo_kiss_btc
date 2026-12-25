@@ -26,7 +26,7 @@ for name in sys.argv[1:]:
  folder=H/name; folder.mkdir(exist_ok=True)
  if not (folder/'raw_trajectory.tum').exists():
   (folder/'sensor.yaml').write_text(yaml.safe_dump(cfg,sort_keys=False))
-  args=[sys.executable,str(R/'src/sa_livo/tests/run_ros_test.py'),'--timeout','160','--','roslaunch','sa_livo','mapping_livo_loop.launch',
+  args=[sys.executable,str(R/'src/yh_livo/tests/run_ros_test.py'),'--timeout','160','--','roslaunch','yh_livo','mapping_livo_loop.launch',
    'params_file:='+str(folder/'sensor.yaml'),'camera_params_file:='+str(src/'camera.yaml'),'direct_bag_path:='+str(src/'input/outbound.bag'),
    'output_dir:='+str(folder),'loop_enabled:=false','seq_name:=hawkins_exp_'+name,'calibration_id:=hawkins_vlp16_mei']
   start=time()

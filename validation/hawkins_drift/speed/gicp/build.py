@@ -2,10 +2,10 @@ from pathlib import Path
 import sys,shlex,subprocess
 d=Path(__file__).resolve().parent
 for arg in sys.argv[1:]:
- base=Path('build/sa_livo/CMakeFiles/'+('localization' if 'kiss_relocalizer' in arg else 'ncd_search_trace_test')+'.dir')
+ base=Path('build/yh_livo/CMakeFiles/'+('localization' if 'kiss_relocalizer' in arg else 'ncd_search_trace_test')+'.dir')
  flags=[f for l in (base/'flags.make').read_text().splitlines() if l.startswith('CXX_') for f in shlex.split(l.split('=',1)[1])]
  if arg.endswith('.cpp'):
-  cmd=['g++-9','-I'+str(d),'-Isrc/sa_livo/src',*flags,'-fopenmp','-c',arg,'-o',str(d/(Path(arg).stem+'.o'))]
+  cmd=['g++-9','-I'+str(d),'-Isrc/yh_livo/src/localization',*flags,'-fopenmp','-c',arg,'-o',str(d/(Path(arg).stem+'.o'))]
  else:
   link=shlex.split((base/'link.txt').read_text())
   cmd=['g++-9','-fopenmp',str(d/("ncd_search_trace_test.o" if arg=="unit" else "bench.o"))]

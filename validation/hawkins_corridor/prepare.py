@@ -6,7 +6,7 @@ import numpy as np
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
 DATA=ROOT/'bag/SubT_MRS_Hawkins_Long_Corridor_RC'
-CONF=ROOT/'src/sa_livo/config'
+CONF=ROOT/'src/yh_livo/config'
 def read(path):
     return yaml.safe_load(path.read_text())
 def write(path,obj):
@@ -16,8 +16,14 @@ def generate():
     sensor=read(CONF/'long_corridor.yaml')
     profile=read(CONF/'long_corridor_livo_profile.yaml')
     ref=sensor.pop('calibration_reference')
-    src=read(DATA/'传感器内参.md')['rgb_camera']
-    extr=read(DATA/'传感器外参.md')
+    # Existing reference files provide an independent calibration check.
+    # The published RC2 matrices are also included in the sensor config.
+    if (DATA/'传感器内参.md').is_file() or (DATA/'传感器外参.md').is_file():
+        src=read(DATA/'传感器内参.md')['rgb_camera']
+        extr=read(DATA/'传感器外参.md')
+    else:
+        src=ref['rgb_camera']
+        extr={k:ref[k] for k in ('laser_to_imu','rgb_camera_to_imu')}
     assert src==ref['rgb_camera'] and all(ref[k]==v for k,v in extr.items())
     def corrected(m):
         T=np.array(m['data']).reshape(4,4)

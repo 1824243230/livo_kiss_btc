@@ -1,0 +1,3 @@
+# Preserve the bytes recorded in the experiment's SHA256SUMS on checkout.
+validation/dataset_20261217_1057/** -text
+validation/dataset_20261217_1057/analysis/**/*.csv whitespace=cr-at-eol

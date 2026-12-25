@@ -2,7 +2,7 @@
 # Workspace entry point; compiler and dependency settings live in build_ros1.sh.
 set -euo pipefail
 
-SA_LIVO_WORKSPACE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+YH_LIVO_WORKSPACE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 usage() {
   cat <<'EOF'
@@ -36,10 +36,10 @@ while (( $# > 0 )); do
   esac
 done
 
-cd -- "$SA_LIVO_WORKSPACE"
+cd -- "$YH_LIVO_WORKSPACE"
 if [[ ! -f /opt/ros/noetic/setup.bash ]]; then
   printf '错误：未找到 /opt/ros/noetic/setup.bash，请先安装 ROS1 Noetic。\n' >&2
   exit 1
 fi
 
-exec bash "$SA_LIVO_WORKSPACE/scripts/build_ros1.sh" "$@"
+exec bash "$YH_LIVO_WORKSPACE/scripts/build_ros1.sh" "$@"

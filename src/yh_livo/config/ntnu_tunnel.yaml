@@ -1,0 +1,40 @@
+# NTNU tunnel, decoded OS0-128 first return and external VectorNav IMU.
+common:
+  lid_topic: /os_cloud_node/points       # os_sensor frame, t in ns from scan start
+  imu_topic: /vectornav_node/uncomp_imu  # 200 Hz, use header.stamp
+  lidar_en: 1
+  img_en: 0
+
+extrin_calib:
+  # CAD transform from os_sensor to VectorNav, p_I = R_IS * p_S + t_IS (m).
+  # Normalize q_xyzw = [0.000462, 0.0008483, 0.0028835, 0.9999954] before conversion.
+  extrinsic_T: [-0.00171, 0.02149, 0.0358]
+  extrinsic_R: [ 0.9999819316305810, -0.0057661893678393,  0.0016992564686699,
+                 0.0057677570261646,  0.9999829439683128, -0.0009191035597044,
+                -0.0016939277609238,  0.0009288878514382,  0.9999981338863090]
+
+preprocess:
+  lidar_type: 3
+  scan_line: 128
+  scan_rate: 10
+  feature_extract_enabled: false
+  point_filter_num: 3
+  filter_size_surf: 0.5
+  blind: 0.8
+
+imu:
+  imu_en: true
+  # These covariance settings are mapper defaults, independent of the CAD calibration.
+  acc_cov: 1.0
+  gyr_cov: 1.0
+  b_acc_cov: 0.0001
+  b_gyr_cov: 0.0001
+
+loop_closure:
+  enabled: false
+
+evo:
+  seq_name: ntnu_tunnel
+
+evaluation:
+  enabled: true

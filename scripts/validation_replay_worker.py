@@ -24,7 +24,7 @@ def collect(output, settings, session):
     from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
     from nav_msgs.msg import Odometry, Path as RosPath
     from tf2_msgs.msg import TFMessage
-    from sa_livo.msg import LocalizationStatus, LocalizationProgress
+    from yh_livo.msg import LocalizationStatus, LocalizationProgress
 
     rospy.init_node('validation_observer', anonymous=True, disable_signals=True)
     lock = threading.Lock()
@@ -74,7 +74,7 @@ def collect(output, settings, session):
             for key,value in [('enabled',True),('pose_validity_session',session),('pose_validity_wait_for_observer',True),
                               ('pose_validity_observer_ready',session)]:
                 rospy.set_param(node+key,value)
-            command=['roslaunch','sa_livo','localization.launch','sensor_params_file:='+settings['sensor_params'],
+            command=['roslaunch','yh_livo','localization.launch','sensor_params_file:='+settings['sensor_params'],
                      'camera_params_file:='+settings['camera_params'], 'direct_bag_path:='+settings['bag'],
                      'map_path:='+str(output/'mapping/optimized_map.pcd'),'calibration_id:='+settings['calibration_id'],
                      'output_dir:='+str(output/'localization')]
@@ -92,7 +92,7 @@ def run(request):
     s=request['settings']
     out=Path(request['output'])
     mapping_bag=s.get('mapping_bag',s['bag'])
-    command=['roslaunch','sa_livo','mapping_livo_loop.launch','params_file:='+s['sensor_params'],
+    command=['roslaunch','yh_livo','mapping_livo_loop.launch','params_file:='+s['sensor_params'],
              'camera_params_file:='+s['camera_params'],'direct_bag_path:='+mapping_bag,
              'output_dir:='+str(out/'mapping'),'calibration_id:='+s['calibration_id'],'loop_enabled:=true']
     if 'mapping_img_rate_hz' in s:

@@ -1,0 +1,57 @@
+# M2DGR gate_01, 2021-07-31. All translations in metres.
+# Reference: https://github.com/SJTU-ViSYS/M2DGR/blob/44acebee11a750768fee140bdcfce52209860f4b/calib/calibration_results.txt
+# T_L_S maps sensor S into the Velodyne frame L, p_L = R_LS p_S + t_LS.
+dataset: M2DGR
+sequence: gate_01
+calibration_results_sha256: e515207fcf53668953a21a2e4d990643007a3a12ad54b91c456a8ee8a8100a90
+lidar:
+  model: Velodyne VLP-32C
+  topic: /velodyne_points
+  rings: 32
+  nominal_rate_hz: 10
+  horizon_scan: 1800
+  horizontal_resolution_deg: 0.2
+  bottom_angle_magnitude_deg: 30.67
+  vertical_span_deg: 41.33
+  ground_scan_index: 20
+  point_time_units: s
+  point_time_origin_original: header_near_scan_end
+  point_time_origin_prepared: first_point_in_time
+camera:
+  model: RealSense D435i RGB
+  topic: /camera/color/image_raw/compressed
+  nominal_rate_hz: 15
+  size_px: [640, 480]
+  projection: pinhole
+  K: [[617.971050917033, 0, 327.710279392468],
+      [0, 616.445131524790, 253.976983707814],
+      [0, 0, 1]]
+  distortion_k1_k2_p1_p2: [0.148000794688248, -0.217835187249065, 0, 0]
+  T_L_S: [[0, 0, 1, 0.30456],
+          [-1, 0, 0, 0.00065],
+          [0, -1, 0, 0.65376],
+          [0, 0, 0, 1]]
+imu:
+  model: Handsfree A9
+  topic: /handsfree/imu
+  nominal_rate_hz: 150
+  gravity_m_s2: 9.805
+  acc_n: 0.037686306102624571
+  gyr_n: 0.0023417543020438883
+  acc_w: 0.0011416642385952368
+  gyr_w: 0.000014428407712885209
+  T_L_S: [[1, 0, 0, -0.27255],
+          [0, 1, 0, 0.00053],
+          [0, 0, 1, -0.17954],
+          [0, 0, 0, 1]]
+ground_truth:
+  model: Xsens MTi-680G
+  filename: gate_01.txt
+  sha256: 9261674a0359e7af2bf3bd63a10802af0a56c768aa589680c081a9d1ad66f1da
+  format: TUM
+  positions: ECEF
+  nominal_rate_hz: 100
+  T_L_S: [[1, 0, 0, 0.15905],
+          [0, 1, 0, 0.00067],
+          [0, 0, 1, -0.16824],
+          [0, 0, 0, 1]]
