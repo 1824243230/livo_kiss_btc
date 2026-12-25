@@ -15,6 +15,7 @@ Further modified for this SA-LIVO reproduction by Huashuijingying, 2026-08.
 */
 
 #include "LIVMapper.h"
+#include "corridor_mapping.h"
 #include "ros_params.h"
 #include "camera_loader.h"
 #include "sparse_voxel_filter.h"
@@ -119,6 +120,24 @@ LIVMapper::LIVMapper(const ros::NodeHandle &nh, const ros::NodeHandle &pnh)
   if(!std::isfinite(corridor_tau_s_) || corridor_tau_s_<0. ||
      (corridor_tau_s_>0. && !gyro_heading_en_))
     throw std::invalid_argument("corridor_tau_s must be finite and nonnegative and requires gyro heading when enabled");
+  bool integrated=false, audit=false;
+  readRosParam<bool>(this->node, "corridor_mapping/enabled", integrated, false);
+  readRosParam<bool>(this->node, "corridor_mapping/audit", audit, false);
+  if(audit && !integrated) throw std::invalid_argument("corridor_audit requires corridor_mapping");
+  if(integrated) {
+    if(corridor_tau_s_<=0. || !voxel_config.observability_en_ || loop_backend_ || imu_prop_enable ||
+       corridor_ || recovery_ || pub_effect_point_en || voxel_config.is_pub_plane_map_ || pcd_save_en)
+      throw std::invalid_argument("corridor_mapping requires positive corridor_tau_s, observability, "
+        "single-joint mapping, no loop, IMU-rate odom, local plane/effect clouds or legacy PCD writer");
+    corridor_field_=yh_livo::CorridorPoseField{yh_livo::CorridorPoseField::Profile::Mapping};
+    corridor_mapping_=std::make_unique<yh_livo::CorridorMapping>(filter_size_pcd,evaluation_output_dir_,audit);
+    if(evaluation_enabled_) {
+      const auto path=evaluation_output_dir_+"/local_trajectory.tum";
+      if(std::filesystem::exists(path)) throw std::runtime_error("Local trajectory already exists");
+      local_trajectory_stream_.open(path);
+      if(!local_trajectory_stream_) throw std::runtime_error("Cannot open local trajectory");
+    }
+  }
   if(gyro_heading_en_) {
     readRosParam<double>(this->node, "gyro_heading/inertial_tau_s", inertial_tau_s_, 0.);
     if(!std::isfinite(inertial_tau_s_) || inertial_tau_s_<0.)
@@ -149,6 +168,7 @@ LIVMapper::LIVMapper(const ros::NodeHandle &nh, const ros::NodeHandle &pnh)
   const auto* study_output = std::getenv("YH_LIVO_ACCURACY_OUTPUT");
   accuracy_trace_ = accuracy_trace_ && study_output && evaluation_output_dir_ == study_output;
   if (accuracy_trace_) {
+    if (integrated) throw std::invalid_argument("Local constraint studies require corridor_mapping disabled");
     if (direct_bag_path_.empty() || !evaluation_enabled_)
       throw std::invalid_argument("accuracy trace requires offline evaluation");
     readRosParam<bool>(this->node, "evaluation/zero_visual", accuracy_zero_visual_, false);
@@ -599,11 +619,13 @@ void LIVMapper::gravityAlignment()
 void LIVMapper::traceStateLocked()
 {
   if (!pose_trace_stream_.is_open()) return;
+  const uint64_t base_ns = corridor_mapping_ && corridor_mapping_->stampNs() >= 0
+      ? static_cast<uint64_t>(corridor_mapping_->stampNs()) : sec2Stamp(latest_ekf_time).toNSec();
   std::ostringstream fields;
   fields << "\"session\":" << std::quoted(pose_trace_session_)
          << ",\"epoch\":" << image_time_epoch_
          << ",\"generation\":" << estimate_generation_
-         << ",\"base_ns\":" << sec2Stamp(latest_ekf_time).toNSec()
+         << ",\"base_ns\":" << base_ns
          << ",\"valid\":" << (localizationOutputAllowed() && ekf_finish_once ? "true" : "false")
          << ",\"pending\":" << ((localization_clock_reset_ || localization_buffer_overrun_) ? "true" : "false")
          << ",\"continuous\":" << (!imu_discontinuous_ && !localization_clock_reset_ &&
@@ -919,13 +941,25 @@ bool LIVMapper::commitEstimate()
     revokeImuLocked("observation update produced an invalid estimate");
     return reject();
   }
+  // A correction is a change of chart, not a second measurement of
+  // the same IMU samples. Commit it once, under the same revision lock.
+  if (corridor_mapping_) {
+    if (!gyro_heading_en_ || lio_only_event_ || LidarMeasures.lio_vio_flg!=VIO ||
+        LidarMeasures.measures.empty())
+      throw std::runtime_error("Corridor mapping requires a continuous joint LIVO stream");
+    Eigen::Isometry3d local=Eigen::Isometry3d::Identity();
+    local.linear()=_state.rot_end;
+    local.translation()=_state.pos_end;
+    publishGyroHeadingLocked(LidarMeasures.measures.back().vio_time,local);
+  } else {
+    latest_ekf_state = _state;
+  }
   ++estimate_generation_;
   if(!imu_en && degenerate_attitude_hold_ && voxelmap_manager->lastUpdateSucceeded()) {
     last_good_att_state_=_state;
     have_last_good_att_=true;
   }
   if (!localization_) lidar_map_inited = true;
-  latest_ekf_state = _state;
   latest_ekf_time = LidarMeasures.last_lio_update_time;
   latest_ekf_acc_norm_ = p_imu->IMU_mean_acc_norm;
   ekf_finish_once = true;
@@ -1186,6 +1220,18 @@ void LIVMapper::handleVIO()
     }
   }
 
+  // The per-point lists are populated by the LIO solve (JointStateEstimation
+  // / StateEstimation).  In sequential baseline-VIO mode the first image frame
+  // can arrive before any LIO event (exp11 bag timing), leaving them empty;
+  // guard the map update so the first frame is simply deferred to the next
+  // LIO event instead of indexing out of bounds.
+  const bool have_lio_lists =
+      (voxelmap_manager->pv_list_.size() >= feats_down_body->size()) &&
+      (voxelmap_manager->cross_mat_list_.size() >= feats_down_body->size()) &&
+      (voxelmap_manager->body_cov_list_.size() >= feats_down_body->size());
+  if (corridor_mapping_ && !have_lio_lists)
+    throw std::runtime_error("Cannot pair the corridor pose with its LiDAR slice");
+
   if (!commitEstimate()) {
     if(corridor_) finishCorridor(false);
     if(recovery_) finishRecovery(false);
@@ -1259,11 +1305,12 @@ void LIVMapper::handleVIO()
       (seq_color_lag_ && lag_smooth_ > 0 && !lag_poses_.empty()) ? lag_color_state : _state;
   if (pose_output_en && localizationOutputAllowed() && !(use_baseline_vio_frontend_ && baseline_vio_sequential_))
   {
-    Eigen::Quaterniond q_(_state.rot_end);
+    const auto& output = primaryState();
+    Eigen::Quaterniond q_(output.rot_end);
     std::ostringstream oss;
     oss << std::fixed << std::setprecision(6)
         << LidarMeasures.last_lio_update_time << " "
-        << _state.pos_end[0] << " " << _state.pos_end[1] << " " << _state.pos_end[2] << " "
+        << output.pos_end[0] << " " << output.pos_end[1] << " " << output.pos_end[2] << " "
         << q_.x() << " " << q_.y() << " " << q_.z() << " " << q_.w();
     traj_lines_.push_back(oss.str());
     traj_times_.push_back(LidarMeasures.last_lio_update_time);
@@ -1321,24 +1368,17 @@ void LIVMapper::handleVIO()
     writeTrajectory();
   }
 
-  euler_cur = RotMtoEuler(_state.rot_end);
-  geoQuat = yh_livo::createQuaternionMsgFromRollPitchYaw(euler_cur(0), euler_cur(1), euler_cur(2));
-  publish_odometry(pubOdomAftMapped);
+  if (!corridor_mapping_) {
+    euler_cur = RotMtoEuler(_state.rot_end);
+    geoQuat = yh_livo::createQuaternionMsgFromRollPitchYaw(euler_cur(0), euler_cur(1), euler_cur(2));
+    publish_odometry(pubOdomAftMapped);
+  }
 
-  // ---- 4. voxel map update with the refined pose ---------------------------
+  // ---- 4. Update the local matching map in its continuous chart. ----------
   const M3D R_map = (lag_smooth_ > 0 && !lag_poses_.empty()) ? lag_poses_.back().R : _state.rot_end;
   const V3D p_map = (lag_smooth_ > 0 && !lag_poses_.empty()) ? lag_poses_.back().p : _state.pos_end;
   PointCloudXYZI::Ptr world_lidar(new PointCloudXYZI());
   transformLidar(R_map, p_map, feats_down_body, world_lidar);
-  // The per-point lists are populated by the LIO solve (JointStateEstimation
-  // / StateEstimation).  In sequential baseline-VIO mode the first image frame
-  // can arrive before any LIO event (exp11 bag timing), leaving them empty;
-  // guard the map update so the first frame is simply deferred to the next
-  // LIO event instead of indexing out of bounds.
-  const bool have_lio_lists =
-      (voxelmap_manager->pv_list_.size() >= world_lidar->points.size()) &&
-      (voxelmap_manager->cross_mat_list_.size() >= world_lidar->points.size()) &&
-      (voxelmap_manager->body_cov_list_.size() >= world_lidar->points.size());
   if (have_lio_lists)
   {
     for (size_t i = 0; i < world_lidar->points.size(); i++)
@@ -1429,97 +1469,104 @@ void LIVMapper::handleVIO()
               processed_vio_frames_, LidarMeasures.measures.back().vio_time);
 
   // ---- 6. publishing -------------------------------------------------------
-  PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? feats_undistort : feats_down_body);
-  if(voxelmap_manager->map_update_blocked_)
-    laserCloudFullRes.reset(new PointCloudXYZI);
-  int size = laserCloudFullRes->points.size();
-  PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(size, 1));
+  if (corridor_mapping_) {
+    // Publish the global scan, TF and odometry together after admission.
+    const Eigen::Quaterniond q(primaryState().rot_end);
+    geoQuat.x=q.x(); geoQuat.y=q.y(); geoQuat.z=q.z(); geoQuat.w=q.w();
+    publish_odometry(pubOdomAftMapped);
+  } else {
+    PointCloudXYZI::Ptr laserCloudFullRes(dense_map_en ? feats_undistort : feats_down_body);
+    if(voxelmap_manager->map_update_blocked_)
+      laserCloudFullRes.reset(new PointCloudXYZI);
+    int size = laserCloudFullRes->points.size();
+    PointCloudXYZI::Ptr laserCloudWorld(new PointCloudXYZI(size, 1));
 
-  for (int i = 0; i < size; i++) 
-  {
-    const auto &point_l = laserCloudFullRes->points[i];
-    const V3D p_i = extR * V3D(point_l.x, point_l.y, point_l.z) + extT;
-    const V3D p_w = color_pose.rot_end * p_i + color_pose.pos_end;
-    auto &po = laserCloudWorld->points[i];
-    po.x = p_w(0); po.y = p_w(1); po.z = p_w(2); po.intensity = point_l.intensity;
-  }
-  *pcl_w_wait_pub = *laserCloudWorld;
+    for (int i = 0; i < size; i++)
+    {
+      const auto &point_l = laserCloudFullRes->points[i];
+      const V3D p_i = extR * V3D(point_l.x, point_l.y, point_l.z) + extT;
+      const V3D p_w = color_pose.rot_end * p_i + color_pose.pos_end;
+      auto &po = laserCloudWorld->points[i];
+      po.x = p_w(0); po.y = p_w(1); po.z = p_w(2); po.intensity = point_l.intensity;
+    }
+    *pcl_w_wait_pub = *laserCloudWorld;
 
-  // Exactly one colour attempt and one append for this immutable frame block.
-  ColorFrameSnapshot color_frame;
-  color_frame.lidar_cloud = laserCloudFullRes;
-  color_frame.world_point_pose = color_baseline_pairing_en_ ? joint_pre_state : color_pose;
-  color_frame.camera_projection_pose = color_pose;
-  color_frame.image_time = LidarMeasures.measures.back().vio_time;
-  color_frame.cloud_time = LidarMeasures.last_lio_update_time;
-  if (pcd_save_en && color_delay_frames_ < 0)
-  {
-    // Opposite temporal alignment: colour the current LiDAR frame with the
-    // previous camera image (equivalent to a -1 frame colour delay).
-    const cv::Mat current_image = sa_vio->debugImage();
-    if (prev_color_image_.empty())
+    // Exactly one colour attempt and one append for this immutable frame block.
+    ColorFrameSnapshot color_frame;
+    color_frame.lidar_cloud = laserCloudFullRes;
+    color_frame.world_point_pose = color_baseline_pairing_en_ ? joint_pre_state : color_pose;
+    color_frame.camera_projection_pose = color_pose;
+    color_frame.image_time = LidarMeasures.measures.back().vio_time;
+    color_frame.cloud_time = LidarMeasures.last_lio_update_time;
+    if (pcd_save_en && color_delay_frames_ < 0)
     {
-      color_frame.image = current_image.clone();
+      // Opposite temporal alignment: colour the current LiDAR frame with the
+      // previous camera image (equivalent to a -1 frame colour delay).
+      const cv::Mat current_image = sa_vio->debugImage();
+      if (prev_color_image_.empty())
+      {
+        color_frame.image = current_image.clone();
+      }
+      else if (color_prev_mix_ > 0.0)
+      {
+        cv::addWeighted(prev_color_image_, 1.0 - color_prev_mix_,
+                        current_image, color_prev_mix_, 0.0, color_frame.image);
+      }
+      else
+      {
+        color_frame.image = prev_color_image_;
+      }
+      prev_color_image_ = current_image.clone();
     }
-    else if (color_prev_mix_ > 0.0)
+    else if (pcd_save_en && color_delay_frames_ > 0)
     {
-      cv::addWeighted(prev_color_image_, 1.0 - color_prev_mix_,
-                      current_image, color_prev_mix_, 0.0, color_frame.image);
+      applyBaColorPose(color_frame);
+      // Reference FAST-LIVO2 uses img_time_offset=+0.1 s, i.e. each LiDAR
+      // frame is coloured with the following camera image. Delay the previous
+      // frame until the next image arrives, keeping the estimator at 0 offset.
+      if (pending_color_frame_.lidar_cloud)
+      {
+        pending_color_frame_.image = sa_vio->debugImage().clone();
+        if (color_future_pose_en_)
+          pending_color_frame_.camera_projection_pose = color_frame.camera_projection_pose;
+        colorizeAndSave(pending_color_frame_);
+      }
+      pending_color_frame_ = color_frame;
     }
-    else
+    else if (pcd_save_en)
     {
-      color_frame.image = prev_color_image_;
+      color_frame.image = sa_vio->debugImage().clone();
     }
-    prev_color_image_ = current_image.clone();
-  }
-  else if (pcd_save_en && color_delay_frames_ > 0)
-  {
-    applyBaColorPose(color_frame);
-    // Reference FAST-LIVO2 uses img_time_offset=+0.1 s, i.e. each LiDAR
-    // frame is coloured with the following camera image. Delay the previous
-    // frame until the next image arrives, keeping the estimator at 0 offset.
-    if (pending_color_frame_.lidar_cloud)
-    {
-      pending_color_frame_.image = sa_vio->debugImage().clone();
-      if (color_future_pose_en_)
-        pending_color_frame_.camera_projection_pose = color_frame.camera_projection_pose;
-      colorizeAndSave(pending_color_frame_);
-    }
-    pending_color_frame_ = color_frame;
-  }
-  else if (pcd_save_en)
-  {
-    color_frame.image = sa_vio->debugImage().clone();
-  }
 
-  // Bound the delay even when sparse scans do not enter the BA window.
-  if (pcd_save_en && sa_ba_en_ && sa_ba_window_>=2 && color_delay_frames_ <= 0)
-  {
-    // feats_undistort is mutated in place by the next event; deep-copy the
-    // cloud so queued frames keep their own point set.
-    color_frame.lidar_cloud =
-        PointCloudXYZI::Ptr(new PointCloudXYZI(*color_frame.lidar_cloud));
-    ba_color_queue_.push_back(color_frame);
-    while (static_cast<int>(ba_color_queue_.size()) >= sa_ba_window_)
+    // Bound the delay even when sparse scans do not enter the BA window.
+    if (pcd_save_en && sa_ba_en_ && sa_ba_window_>=2 && color_delay_frames_ <= 0)
     {
-      ColorFrameSnapshot f = ba_color_queue_.front();
-      ba_color_queue_.pop_front();
-      applyBaColorPose(f);
-      colorizeAndSave(f);
+      // feats_undistort is mutated in place by the next event; deep-copy the
+      // cloud so queued frames keep their own point set.
+      color_frame.lidar_cloud =
+          PointCloudXYZI::Ptr(new PointCloudXYZI(*color_frame.lidar_cloud));
+      ba_color_queue_.push_back(color_frame);
+      while (static_cast<int>(ba_color_queue_.size()) >= sa_ba_window_)
+      {
+        ColorFrameSnapshot f = ba_color_queue_.front();
+        ba_color_queue_.pop_front();
+        applyBaColorPose(f);
+        colorizeAndSave(f);
+      }
     }
-  }
-  else if (color_delay_frames_ <= 0)
-  {
-    colorizeAndSave(color_frame);
-  }
+    else if (color_delay_frames_ <= 0)
+    {
+      colorizeAndSave(color_frame);
+    }
 
-  // Save the current (post-joint) pose for the next frame's colour-pose shift.
-  prev_color_R_ = _state.rot_end;
-  prev_color_p_ = _state.pos_end;
-  prev_color_t_ = t_now;
-  have_prev_color_pose_ = true;
+    // Save the current (post-joint) pose for the next frame's colour-pose shift.
+    prev_color_R_ = _state.rot_end;
+    prev_color_p_ = _state.pos_end;
+    prev_color_t_ = t_now;
+    have_prev_color_pose_ = true;
 
-  publish_frame_world(pubLaserCloudFullRes, sa_vio);
+    publish_frame_world(pubLaserCloudFullRes, sa_vio);
+  }
   publish_img_rgb(pubImage, sa_vio);
   if (pub_effect_point_en) publish_effect_world(pubLaserCloudEffect, voxelmap_manager->ptpl_list_);
   if (voxelmap_manager->config_setting_.is_pub_plane_map_) voxelmap_manager->pubVoxelMap();
@@ -1740,6 +1787,7 @@ void LIVMapper::handleLIO()
 
 void LIVMapper::savePCD() 
 {
+  if (corridor_mapping_) { corridor_mapping_->save(); return; }
   // Flush any BA-delayed colour frames still in the queue at shutdown.
   if (sa_ba_en_)
   {
@@ -1843,6 +1891,8 @@ void LIVMapper::run()
     if (!localization_ && imu_discontinuous_) {
       std::lock_guard<std::mutex> lock(mtx_buffer);
       if (lidar_map_inited) {
+        if (corridor_mapping_)
+          throw std::runtime_error(std::string("Corridor mapping interrupted: ") + imu_rejection_reason_);
         if (!imu_wait_reported_) ROS_ERROR("IMU continuity lost in mapping; restart to establish a new map session");
         imu_wait_reported_ = true;
         if (!direct_bag_path_.empty()) break;
@@ -1856,7 +1906,8 @@ void LIVMapper::run()
         gyro_heading_=yh_livo::GyroHeading{};
         inertial_offset_=yh_livo::InertialOffset{};
         corridor_offset_=yh_livo::InertialOffset{yh_livo::InertialOffset::Profile::Corridor};
-        corridor_field_=yh_livo::CorridorPoseField{};
+        using Profile=yh_livo::CorridorPoseField::Profile;
+        corridor_field_=yh_livo::CorridorPoseField{corridor_mapping_ ? Profile::Mapping : Profile::Diagnostic};
         is_first_frame = false;
         paired_vio_valid_ = false;
         imu_discontinuous_ = false;
@@ -1959,6 +2010,11 @@ void LIVMapper::run()
               << " rate_filtered=" << rate_filtered_images_
               << " queue_evictions=" << camera_queue_evictions_ << std::endl;
   }
+  // The direct feeder can revoke the last frame between the loop's
+  // continuity check and EOF. Do not mark a truncated run as complete.
+  if (corridor_mapping_ && (direct_failed_ || (lidar_map_inited && imu_discontinuous_)))
+    throw std::runtime_error(direct_failed_ ? "Direct corridor replay failed" :
+                             std::string("Corridor mapping interrupted: ") + imu_rejection_reason_);
   if (loop_backend_) {
     loop_backend_->finish();
     const auto optimized_map = evaluation_output_dir_ + "/optimized_map.pcd";
@@ -2091,6 +2147,16 @@ ros::Time LIVMapper::measurementStamp() const
   if (!LidarMeasures.measures.empty())
   {
     const auto &measure = LidarMeasures.measures.back();
+    if (corridor_mapping_ && LidarMeasures.lio_vio_flg == VIO) {
+      const int64_t header = measure.image_header_ns;
+      const int64_t shift = measure.image_correction_ns;
+      constexpr int64_t end = (int64_t(std::numeric_limits<uint32_t>::max())+1)*1000000000LL;
+      if (header < 0 || header >= end || shift < -header || shift >= end-header)
+        throw std::invalid_argument("Corridor image time outside ROS clock range");
+      ros::Time stamp;
+      stamp.fromNSec(static_cast<uint64_t>(header+shift));
+      return stamp;
+    }
     return sec2Stamp(std::max(measure.lio_time, measure.vio_time));
   }
   return sec2Stamp(std::max(0.0, LidarMeasures.last_lio_update_time));
@@ -3474,9 +3540,9 @@ void LIVMapper::publish_effect_world(const ros::Publisher &pubLaserCloudEffect, 
 
 template <typename T> void LIVMapper::set_posestamp(T &out)
 {
-  out.position.x = _state.pos_end(0);
-  out.position.y = _state.pos_end(1);
-  out.position.z = _state.pos_end(2);
+  out.position.x = primaryState().pos_end(0);
+  out.position.y = primaryState().pos_end(1);
+  out.position.z = primaryState().pos_end(2);
   out.orientation.x = geoQuat.x;
   out.orientation.y = geoQuat.y;
   out.orientation.z = geoQuat.z;
@@ -3487,22 +3553,46 @@ void LIVMapper::publish_odometry(const ros::Publisher &pubOdomAftMapped)
 {
   std::lock_guard<std::mutex> lock(mtx_buffer);
   if (!localizationOutputAllowed() || !ekf_finish_once || event_revision_ != propagation_revision_ ||
-      !ImuProcess::validState(_state) || localizationSensorsStaleLocked()) return;
+      !ImuProcess::validState(primaryState()) || localizationSensorsStaleLocked()) {
+    if (corridor_mapping_) throw std::runtime_error("Corridor posterior revoked before publication");
+    return;
+  }
   odomAftMapped.header.frame_id = world_frame_;
   odomAftMapped.child_frame_id = "aft_mapped";
   odomAftMapped.header.stamp = measurementStamp(); //.ros::Time()fromSec(last_timestamp_lidar);
   set_posestamp(odomAftMapped.pose.pose);
-  Eigen::Matrix<double,6,6> pose_cov=_state.cov.block<6,6>(0,0);
+  Eigen::Matrix<double,6,6> pose_cov=primaryState().cov.block<6,6>(0,0);
   if(!g_right_invariant_en)
   {
     Eigen::Matrix<double,6,6> tangent=Eigen::Matrix<double,6,6>::Identity();
-    tangent.topLeftCorner<3,3>()=_state.rot_end;
+    tangent.topLeftCorner<3,3>()=primaryState().rot_end;
     pose_cov=tangent*pose_cov*tangent.transpose();
   }
-  if (!pose_cov.allFinite()) return;
+  if (!pose_cov.allFinite()) {
+    if (corridor_mapping_) throw std::runtime_error("Invalid corridor pose covariance");
+    return;
+  }
   for(int row=0;row<6;++row) for(int col=0;col<6;++col)
     odomAftMapped.pose.covariance[row*6+col]=pose_cov((row+3)%6,(col+3)%6);
-  if (!validOdometry(odomAftMapped)) return;
+  if (!validOdometry(odomAftMapped)) {
+    if (corridor_mapping_) throw std::runtime_error("Invalid corridor odometry");
+    return;
+  }
+  // Keep the revision lock until both pose and registered scan have been
+  // enqueued. A concurrent IMU reset must not invalidate just one of them.
+  sensor_msgs::PointCloud2 registered;
+  if (corridor_mapping_) {
+    Eigen::Isometry3d imu_from_lidar = Eigen::Isometry3d::Identity();
+    imu_from_lidar.linear() = extR;
+    imu_from_lidar.translation() = extT;
+    const bool admitted = !voxelmap_manager->map_update_blocked_ && voxelmap_manager->lastUpdateSucceeded();
+    const auto scan = corridor_mapping_->insert(odomAftMapped.header.stamp.toNSec(), *feats_down_body,
+                                               imu_from_lidar, admitted);
+    if (!scan.empty()) {
+      pcl::toROSMsg(scan, registered);
+      registered.header = odomAftMapped.header;
+    }
+  }
   if(localization_)
   {
     geometry_msgs::PoseWithCovarianceStamped pose;
@@ -3513,7 +3603,7 @@ void LIVMapper::publish_odometry(const ros::Publisher &pubOdomAftMapped)
 
   tf2::Transform transform;
   tf2::Quaternion q;
-  transform.setOrigin(tf2::Vector3(_state.pos_end(0), _state.pos_end(1), _state.pos_end(2)));
+  transform.setOrigin(tf2::Vector3(primaryState().pos_end(0), primaryState().pos_end(1), primaryState().pos_end(2)));
   q.setW(geoQuat.w);
   q.setX(geoQuat.x);
   q.setY(geoQuat.y);
@@ -3524,13 +3614,14 @@ void LIVMapper::publish_odometry(const ros::Publisher &pubOdomAftMapped)
   tracePoseLocked("/tf", transform_message);
   pubOdomAftMapped.publish(odomAftMapped);
   tracePoseLocked("/aft_mapped_to_init", odomAftMapped);
+  if (!registered.data.empty()) pubLaserCloudFullRes.publish(registered);
 }
 
 void LIVMapper::publish_mavros(const ros::Publisher &mavros_pose_publisher)
 {
   std::lock_guard<std::mutex> lock(mtx_buffer);
   if (!localizationOutputAllowed() || !ekf_finish_once || event_revision_ != propagation_revision_ ||
-      !ImuProcess::validState(_state) || localizationSensorsStaleLocked()) return;
+      !ImuProcess::validState(primaryState()) || localizationSensorsStaleLocked()) return;
   msg_body_pose.header.stamp = measurementStamp();
   msg_body_pose.header.frame_id = world_frame_;
   set_posestamp(msg_body_pose.pose);
@@ -3543,7 +3634,7 @@ void LIVMapper::publish_path(const ros::Publisher &pubPath)
 {
   std::lock_guard<std::mutex> lock(mtx_buffer);
   if (!localizationOutputAllowed() || !ekf_finish_once || event_revision_ != propagation_revision_ ||
-      !ImuProcess::validState(_state) || localizationSensorsStaleLocked()) return;
+      !ImuProcess::validState(primaryState()) || localizationSensorsStaleLocked()) return;
   set_posestamp(msg_body_pose.pose);
   msg_body_pose.header.stamp = measurementStamp();
   msg_body_pose.header.frame_id = world_frame_;

@@ -128,7 +128,12 @@ add_test(NAME relocalization_pipeline_test COMMAND ${PYTHON_EXECUTABLE}
 set_tests_properties(relocalization_pipeline_test PROPERTIES LABELS "localization_integration" TIMEOUT 210)
 
 # Python regression suites.
-foreach(test_name IN ITEMS gyro_refinement imu_velocity refine_corridor)
+add_executable(corridor_mapping_test tests/corridor_mapping_test.cpp)
+target_link_libraries(corridor_mapping_test PRIVATE laser_mapping)
+add_test(NAME corridor_mapping_test COMMAND corridor_mapping_test)
+set_tests_properties(corridor_mapping_test PROPERTIES LABELS "frontend")
+
+foreach(test_name IN ITEMS gyro_refinement imu_velocity refine_corridor corridor_map_eval replay_corridor_online)
   add_test(NAME ${test_name}_test COMMAND ${PYTHON_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_${test_name}.py)
   set_tests_properties(${test_name}_test PROPERTIES LABELS "frontend" TIMEOUT 30)

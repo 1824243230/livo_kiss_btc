@@ -53,7 +53,7 @@ struct ColorFrameSnapshot
   double cloud_time = 0.0;
 };
 
-namespace yh_livo { struct CorridorRecovery; struct CorridorLio; }
+namespace yh_livo { class CorridorMapping; struct CorridorRecovery; struct CorridorLio; }
 class LIVMapper
 {
 public:
@@ -159,7 +159,11 @@ public:
   void publish_path(const ros::Publisher &pubPath);
   void readParameters(ros::NodeHandle &node);
   void initializeLoopClosure();
-  void publishGyroHeading(double stamp, const Eigen::Isometry3d& pose);
+  // _state stays in the continuous matching frame. The committed EKF state
+  // and all public world-frame products use the current map chart.
+  const StatesGroup& primaryState() const { return corridor_mapping_ ? latest_ekf_state : _state; }
+  void writeFramePose(std::ostream& stream, double stamp, const Eigen::Isometry3d& pose) const;
+  void publishGyroHeadingLocked(double stamp, const Eigen::Isometry3d& pose);
   void recordLivoFrame(const InfoForm6 &visual, double quality, double elapsed_ms);
   template <typename T> void set_posestamp(T &out);
   template <typename T> void pointBodyToWorld(const Eigen::Matrix<T, 3, 1> &pi, Eigen::Matrix<T, 3, 1> &po);
@@ -239,6 +243,8 @@ public:
   yh_livo::InertialOffset inertial_offset_;
   std::ofstream inertial_stream_;
   ros::Publisher inertial_pub_;
+  std::unique_ptr<yh_livo::CorridorMapping> corridor_mapping_;
+  std::ofstream local_trajectory_stream_;
   double corridor_tau_s_ = 0.;
   yh_livo::InertialOffset corridor_offset_{yh_livo::InertialOffset::Profile::Corridor};
   yh_livo::CorridorPoseField corridor_field_;

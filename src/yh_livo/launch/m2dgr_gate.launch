@@ -1,0 +1,14 @@
+<launch>
+  <arg name="direct_bag_path" default="$(find yh_livo)/../../dataset/gate/gate_01_livo.bag"
+       doc="Prepared gate_01 bag with scan-start timestamps." />
+  <arg name="output_dir" default="$(find yh_livo)/Log/result/m2dgr_gate/$(anon run)" />
+  <arg name="use_rviz" default="false" />
+  <node pkg="yh_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true" clear_params="true">
+    <rosparam command="load" file="$(find yh_livo)/config/m2dgr_gate.yaml" />
+    <param name="common/direct_bag_path" value="$(arg direct_bag_path)" type="str" />
+    <param name="evaluation/output_dir" value="$(arg output_dir)" type="str" />
+    <param name="localization/calibration_id" value="m2dgr_gate_vlp32c_handsfree_d435i" type="str" />
+  </node>
+  <node if="$(arg use_rviz)" pkg="rviz" type="rviz" name="rviz"
+        args="-d $(find yh_livo)/rviz_cfg/fast_livo2.rviz -f camera_init" />
+</launch>

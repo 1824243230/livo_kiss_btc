@@ -2,6 +2,8 @@
 
 本实验沿用 [Hawkins 单次 LIVO 建图](hawkins.md) 的相机、IMU 和 VLP-16 输入。使用 0.6 米解码下限和 0.6 米前端盲区。原始 LIVO 主输出和固定地图定位分别按既有标准评估。
 
+本文描述 `corridor_mapping:=false` 的历史独立输出。需要主里程计、TF 和点云在同一坐标系时，请使用[在线修正建图](hawkins-online-mapping.md)。
+
 ## 运行
 
 先按 Hawkins 文档准备 `livo.bag` 和同目录的 `valid_mask.png`，在仓库根目录加载环境。将 `input` 设为校正包所在目录。运行器在专用 ROS master 中采集，输出需在同一文件系统下的新目录中保存。

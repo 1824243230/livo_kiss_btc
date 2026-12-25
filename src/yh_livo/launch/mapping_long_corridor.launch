@@ -6,6 +6,8 @@
   <arg name="rc2_lio" default="false" doc="Run the directional LIO frontend on RC2 with /imu/data and no images." />
   <arg name="lio_only" default="false" doc="Use the legacy scan and IMU bag decoded without images." />
   <arg name="without_camera" value="$(eval arg('lio_only') or arg('rc2_lio'))" />
+  <arg name="corridor_mapping" default="false" doc="Commit corrected odometry and build corridor_map.pcd incrementally." />
+  <arg name="corridor_audit" default="false" doc="Store unfiltered map points and IMU coordinates for evaluation." />
   <arg name="grazing_noise_m" default="" doc="Override extra point-to-plane noise at 45 degrees. Zero disables it." />
   <arg name="corridor_tau_s" default="" doc="Causal spatial correction on /corridor/pose. Zero disables it." />
   <arg name="inertial_tau_s" default="" doc="Optional inertial velocity filter time constant in seconds. Zero keeps heading only." />
@@ -20,6 +22,12 @@
   <arg name="use_rviz" default="false" />
   <node pkg="yh_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true" clear_params="true">
     <rosparam command="load" file="$(arg params_file)" />
+    <param name="corridor_mapping/enabled" value="$(arg corridor_mapping)" type="bool" />
+    <param name="corridor_mapping/audit" value="$(arg corridor_audit)" type="bool" />
+    <rosparam if="$(arg corridor_mapping)">
+      gyro_heading/corridor_tau_s: 11.0
+      lio/grazing_noise_m: 0.015
+    </rosparam>
     <!-- Keep the original IMU + scan estimator for the legacy bag. -->
     <rosparam if="$(eval arg('lio_only') and not arg('rc2_lio') and arg('params_file') == arg('default_params'))">
       saif/observability_en: false

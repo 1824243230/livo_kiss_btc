@@ -14,6 +14,8 @@ namespace yh_livo {
 class CorridorPoseField {
  public:
   using Pose = Eigen::Isometry3d;
+  enum class Profile { Diagnostic, Mapping };
+  explicit CorridorPoseField(Profile profile = Profile::Diagnostic) : profile_(profile) {}
   std::size_t size() const { return anchors_.size(); }
 
   bool update(const Pose& raw, const Pose& inertial, Pose& out) {
@@ -40,7 +42,11 @@ class CorridorPoseField {
       mass += weight*a.inverse_density;
       sum += weight*a.inverse_density*estimate;
     }
-    const double self = 1./(1.+density);
+    // Nearby estimates share IMU history. Reduce both the influence of a
+    // correlated observation and the weight it stores for future queries.
+    // Keep the historical diagnostic profile reproducible.
+    const double inv = 1./(1.+density);
+    const double self = profile_ == Profile::Mapping ? inv*inv*inv : inv;
     // Give the query direct support even between keyframes. In particular
     // an empty neighborhood always returns the current inertial pose.
     Pose next = inertial;
@@ -74,6 +80,7 @@ class CorridorPoseField {
   // Metres. Sample by distance to avoid overweighting stationary segments.
   static constexpr double width_ = 4., spacing_ = .5;
   static constexpr std::size_t capacity_ = 4096;
+  Profile profile_;
   std::deque<Anchor> anchors_;
 };
 

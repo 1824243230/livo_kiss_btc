@@ -1,0 +1,15 @@
+sequence: ntnu_arl_lidar_degeneracy_tunnel
+bag_sha256: f7fe86385ed80675929e1ee45808738cfa0386cb3129b10d1b4753aba1e6d1f7
+checked_on: '2026-12-25'
+available: false
+trajectory: null
+absolute_trajectory_error_supported: false
+reason: No pose topic or independent timestamped trajectory in the official tunnel release.
+source_files: https://huggingface.co/datasets/ntnu-arl/lidar_degeneracy_datasets/tree/main
+experiment_2: https://arxiv.org/pdf/2403.05332#page=5
+upstream_question: https://github.com/ntnu-arl/lidar_degeneracy_datasets/issues/4
+# A single flight between distinct rest areas. Approximate scene dimensions
+# are unsuitable as endpoints or time-indexed position measurements.
+scene_length_approx_m: 500
+scene_width_approx_m: 8
+closed_loop: false

@@ -30,6 +30,7 @@ add_library(loop_closure
 target_link_libraries(loop_closure PUBLIC loop_geometry btc_core ${catkin_LIBRARIES} Threads::Threads PRIVATE localization)
 
 add_library(laser_mapping
+  src/mapper/corridor_mapping.cpp
   src/mapper/LIVMapperRecovery.cpp
   src/mapper/LIVMapperCorridor.cpp
   src/mapper/LIVMapper.cpp

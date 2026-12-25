@@ -68,11 +68,13 @@ venv/
 .vscode/ipch/
 *.swp
 *.swo
+*.cmake.orig
 *~
 .DS_Store
 Thumbs.db
 
-# Local data. Keep the compatibility link to the NCD commands.
+# Local data. Keep the index and the compatibility link to the NCD commands.
 /dataset/*
 /data/*
+!/data/README.md
 !/data/ncd

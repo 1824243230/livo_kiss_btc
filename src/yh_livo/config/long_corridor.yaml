@@ -124,7 +124,7 @@ lio:
   multi_scale_en: true
   scale1_radius: 2.0
   max_shell: 6
-# Gravity-aligned, 200 Hz IMU. Separate output, never fed back to mapping.
+# Gravity-aligned, 200 Hz IMU. The launch option corridor_mapping enables a shared global chart.
 gyro_heading:
   enabled: true
   # Optional causal position correction on /inertial_offset/pose. Zero disables it.

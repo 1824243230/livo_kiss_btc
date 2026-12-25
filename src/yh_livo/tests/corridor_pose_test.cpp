@@ -42,6 +42,12 @@ int main() {
   candidate.translation().x()=1.;
   CHECK(revisit.update(pose,candidate,out));
   CHECK(out.translation().x()>0. && out.translation().x()<1.);
+  // A correlated revisit should have less influence on the permanent map
+  // than on the original independent pose diagnostic.
+  CorridorPoseField persistent(CorridorPoseField::Profile::Mapping);
+  CHECK(persistent.update(pose,pose,out));
+  CHECK(persistent.update(pose,candidate,out));
+  CHECK(out.translation().x()>0. && out.translation().x()<.13);
   CorridorPoseField boundary;
   CHECK(boundary.update(pose,pose,out));
   for(double distance : {3.999,4.001}) {

@@ -39,22 +39,26 @@ struct ColoredCentroid : Centroid {
 // Store occupied cells only: a large bounding box must not disable downsampling.
 // First-seen cell order makes output independent of unordered_map iteration order.
 template <typename PointT>
-pcl::PointCloud<PointT> sparseVoxelFilter(const pcl::PointCloud<PointT>& input, double leaf) {
-  constexpr bool colored = std::is_same_v<PointT, pcl::PointXYZRGB>;
+class SparseVoxelAccumulator {
+  static constexpr bool colored = std::is_same_v<PointT, pcl::PointXYZRGB>;
   static_assert(std::is_same_v<PointT, pcl::PointXYZ> || std::is_same_v<PointT, pcl::PointXYZI> || colored,
                 "This filter supports XYZ, XYZI, and XYZRGB");
-  if (!std::isfinite(leaf) || leaf <= 0) throw std::invalid_argument("Invalid voxel size");
+  double leaf;
   std::unordered_map<voxel_detail::Key, size_t, voxel_detail::Hash> cells;
   std::vector<std::conditional_t<colored, voxel_detail::ColoredCentroid, voxel_detail::Centroid>> sums;
-  for (const auto& point : input) {
-    if (!point.getVector3fMap().allFinite()) continue;
+
+  voxel_detail::Key keyFor(const PointT& point) const {
+    if (!point.getVector3fMap().allFinite()) throw std::invalid_argument("Nonfinite map point");
     const double x = std::floor(double(point.x) / leaf);
     const double y = std::floor(double(point.y) / leaf);
     const double z = std::floor(double(point.z) / leaf);
     const double bound = std::ldexp(1.0, 63);
     if (x < -bound || x >= bound || y < -bound || y >= bound || z < -bound || z >= bound)
       throw std::invalid_argument("Point exceeds 64-bit voxel coordinate range");
-    voxel_detail::Key key{int64_t(x), int64_t(y), int64_t(z)};
+    return {int64_t(x), int64_t(y), int64_t(z)};
+  }
+
+  void accumulate(const voxel_detail::Key& key, const PointT& point) {
     auto found = cells.emplace(key, sums.size());
     if (found.second) sums.emplace_back();
     auto& sum = sums[found.first->second];
@@ -64,22 +68,51 @@ pcl::PointCloud<PointT> sparseVoxelFilter(const pcl::PointCloud<PointT>& input, 
       sum.r += point.r; sum.g += point.g; sum.b += point.b; sum.a += point.a;
     }
   }
-  pcl::PointCloud<PointT> output;
+
+ public:
+  explicit SparseVoxelAccumulator(double size) : leaf(size) {
+    if (!std::isfinite(leaf) || leaf <= 0) throw std::invalid_argument("Invalid voxel size");
+  }
+
+  void insert(const PointT& point) {
+    if (point.getVector3fMap().allFinite()) accumulate(keyFor(point), point);
+  }
+
+  // Reject malformed scans as a unit, including finite coordinates that
+  // would overflow the integer cell index.
+  void insertScan(const pcl::PointCloud<PointT>& scan) {
+    std::vector<voxel_detail::Key> keys;
+    keys.reserve(scan.size());
+    for (const auto& point : scan) keys.push_back(keyFor(point));
+    for (size_t i = 0; i < scan.size(); ++i) accumulate(keys[i], scan[i]);
+  }
+
+  pcl::PointCloud<PointT> cloud() const {
+    pcl::PointCloud<PointT> output;
+    output.reserve(sums.size());
+    for (const auto& sum : sums) {
+      PointT point;
+      point.x = sum.x / sum.count; point.y = sum.y / sum.count; point.z = sum.z / sum.count;
+      if constexpr (std::is_same_v<PointT, pcl::PointXYZI>) point.intensity = sum.intensity / sum.count;
+      if constexpr (colored) {
+        point.r = sum.r / sum.count; point.g = sum.g / sum.count;
+        point.b = sum.b / sum.count; point.a = sum.a / sum.count;
+      }
+      output.push_back(point);
+    }
+    output.is_dense = true;
+    return output;
+  }
+};
+
+template <typename PointT>
+pcl::PointCloud<PointT> sparseVoxelFilter(const pcl::PointCloud<PointT>& input, double leaf) {
+  SparseVoxelAccumulator<PointT> cells(leaf);
+  for (const auto& point : input) cells.insert(point);
+  auto output = cells.cloud();
   output.header = input.header;
   output.sensor_origin_ = input.sensor_origin_;
   output.sensor_orientation_ = input.sensor_orientation_;
-  output.reserve(sums.size());
-  for (const auto& sum : sums) {
-    PointT point;
-    point.x = sum.x / sum.count; point.y = sum.y / sum.count; point.z = sum.z / sum.count;
-    if constexpr (std::is_same_v<PointT, pcl::PointXYZI>) point.intensity = sum.intensity / sum.count;
-    if constexpr (colored) {
-      point.r = sum.r / sum.count; point.g = sum.g / sum.count;
-      point.b = sum.b / sum.count; point.a = sum.a / sum.count;
-    }
-    output.push_back(point);
-  }
-  output.is_dense = true;
   return output;
 }
 } // namespace yh_livo

@@ -1,4 +1,5 @@
 #include "LIVMapper.h"
+#include "corridor_mapping.h"
 #include <opencv2/imgcodecs.hpp>
 #include <Eigen/Eigenvalues>
 #include <filesystem>
@@ -71,7 +72,24 @@ void LIVMapper::recordRejectedFrame(const std::string& reason)
   if(!rejected_observations_) throw std::runtime_error("Event rejection trace write failed");
 }
 
-void LIVMapper::publishGyroHeading(double stamp, const Eigen::Isometry3d& pose)
+void LIVMapper::writeFramePose(std::ostream& stream, double stamp, const Eigen::Isometry3d& pose) const
+{
+  if (!corridor_mapping_) {
+    sa_loop::writePose(stream,stamp,pose);
+    return;
+  }
+  // ROS timestamps are integers. Converting an epoch stamp to double and
+  // formatting it to 9 decimals can disagree even with ros::Time::fromSec.
+  const auto ns = corridor_mapping_->stampNs();
+  const Eigen::Quaterniond q(pose.linear());
+  stream << ns / 1000000000LL << '.' << std::setfill('0') << std::setw(9)
+         << ns % 1000000000LL << std::setfill(' ') << ' '
+         << std::fixed << std::setprecision(9) << pose.translation().transpose() << ' '
+         << q.x() << ' ' << q.y() << ' ' << q.z() << ' ' << q.w() << '\n';
+  if (!stream) throw std::runtime_error("Corridor trajectory write failed");
+}
+
+void LIVMapper::publishGyroHeadingLocked(double stamp, const Eigen::Isometry3d& pose)
 {
   Eigen::Isometry3d corrected, refined;
   const bool ok=gyro_heading_.update(stamp,pose,heading_samples_,corrected);
@@ -83,7 +101,7 @@ void LIVMapper::publishGyroHeading(double stamp, const Eigen::Isometry3d& pose)
     inertial_tau_s_=0.;
   }
   // Keep the legacy inertial comparison and its time constant independent.
-  // Only this output uses spatial history. Never feed it back into the map.
+  // Spatial history always consumes the unmodified local chart.
   Eigen::Isometry3d candidate, corridor_pose;
   if(ok && corridor_tau_s_>0. &&
      (!corridor_offset_.update(stamp,corrected,_state.bias_a,heading_samples_,G_m_s2,
@@ -94,16 +112,25 @@ void LIVMapper::publishGyroHeading(double stamp, const Eigen::Isometry3d& pose)
     corridor_tau_s_=0.;
   }
   heading_samples_.clear();
+  if(corridor_mapping_) {
+    if(!ok || !(corridor_tau_s_>0.))
+      throw std::runtime_error("Lost corridor correction continuity. Start a new mapping session");
+    corridor_mapping_->commit(measurementStamp().toNSec(),_state,corridor_pose,g_right_invariant_en);
+    latest_ekf_state = corridor_mapping_->state();
+    if(local_trajectory_stream_.is_open()) {
+      writeFramePose(local_trajectory_stream_,stamp,pose);
+      if(!local_trajectory_stream_) throw std::runtime_error("Local trajectory write failed");
+    }
+  }
   if(!ok) {
     gyro_heading_en_=false;
     ROS_WARN_STREAM("Gyro heading output stopped at " << std::setprecision(15) << stamp
                     << " (check quiet initialization and IMU continuity). Raw LIVO continues.");
     return;
   }
-  // This trajectory has its own coordinate frame. Do not mix it with the
-  // raw map, TF, pose covariance or loop-closure measurements.
-  std::lock_guard<std::mutex> lock(mtx_buffer);
-  if(!localizationOutputAllowed() || !ekf_finish_once || event_revision_!=propagation_revision_) {
+  // Integrated updates already passed the revision checks in commitEstimate.
+  if(!corridor_mapping_ && (!localizationOutputAllowed() || !ekf_finish_once ||
+                           event_revision_!=propagation_revision_)) {
     gyro_heading_en_=false;
     ROS_WARN("Gyro heading output stopped after IMU discontinuity");
     return;
@@ -111,7 +138,7 @@ void LIVMapper::publishGyroHeading(double stamp, const Eigen::Isometry3d& pose)
   const auto publish = [&](const Eigen::Isometry3d& estimate, std::ofstream& stream,
                            const ros::Publisher& publisher, const char* suffix) {
     if(stream.is_open()) {
-      sa_loop::writePose(stream,stamp,estimate);
+      writeFramePose(stream,stamp,estimate);
       if(!stream) {
         ROS_ERROR_STREAM("Failed to write trajectory " << suffix);
         stream.close();
@@ -130,7 +157,7 @@ void LIVMapper::publishGyroHeading(double stamp, const Eigen::Isometry3d& pose)
   };
   publish(corrected,heading_stream_,heading_pub_,"_gyro_heading");
   if(inertial_tau_s_>0.) publish(refined,inertial_stream_,inertial_pub_,"_inertial_offset");
-  if(corridor_tau_s_>0.) publish(corridor_pose,corridor_pose_stream_,corridor_pose_pub_,"_corridor");
+  if(corridor_tau_s_>0.) publish(corridor_pose,corridor_pose_stream_,corridor_pose_pub_,corridor_mapping_ ? "" : "_corridor");
 }
 
 void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double elapsed_ms)
@@ -141,14 +168,19 @@ void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double el
   snapshot.stamp=event.vio_time;
   snapshot.admitted=!voxelmap_manager->map_update_blocked_ &&
       (!voxelmap_manager->config_setting_.observability_en_ || voxelmap_manager->lastUpdateSucceeded());
-  snapshot.gravity=_state.gravity;
+  const auto& posterior=primaryState();
+  snapshot.gravity=posterior.gravity;
   snapshot.header_ns=event.image_header_ns;
   snapshot.correction_ns=event.image_correction_ns;
-  snapshot.pose.linear()=_state.rot_end;snapshot.pose.translation()=_state.pos_end;
-  if(gyro_heading_en_) publishGyroHeading(snapshot.stamp,snapshot.pose);
+  snapshot.pose.linear()=posterior.rot_end;
+  snapshot.pose.translation()=posterior.pos_end;
+  if(gyro_heading_en_ && !corridor_mapping_) {
+    std::lock_guard<std::mutex> lock(mtx_buffer);
+    publishGyroHeadingLocked(snapshot.stamp,snapshot.pose);
+  }
   sa_loop::Matrix6 world_tangent=sa_loop::Matrix6::Identity();
-  if(!g_right_invariant_en)world_tangent.topLeftCorner<3,3>()=_state.rot_end;
-  snapshot.covariance=world_tangent*_state.cov.block<6,6>(0,0)*world_tangent.transpose();
+  if(!g_right_invariant_en)world_tangent.topLeftCorner<3,3>()=posterior.rot_end;
+  snapshot.covariance=world_tangent*posterior.cov.block<6,6>(0,0)*world_tangent.transpose();
   if(observation_stream_.is_open()) {
     const auto& manager=*voxelmap_manager;
     const auto& fused=manager.fused_last_;
@@ -191,7 +223,7 @@ void LIVMapper::recordLivoFrame(const InfoForm6 &visual,double quality,double el
   }
   snapshot.visual_quality=quality;snapshot.visual_observations=sa_vio->numValidObs();
   if(livo_trajectory_stream_.is_open()) {
-    sa_loop::writePose(livo_trajectory_stream_,snapshot.stamp,snapshot.pose);
+    writeFramePose(livo_trajectory_stream_,snapshot.stamp,snapshot.pose);
     auto quality_state=getTrackingQuality(true);
     livo_quality_stream_<<std::setprecision(12)<<snapshot.stamp<<','<<quality_state.points<<','<<quality_state.matches<<','
       <<quality_state.raw_rms<<','<<quality_state.gated_rms<<','<<voxelmap_manager->degenerate_update_<<','

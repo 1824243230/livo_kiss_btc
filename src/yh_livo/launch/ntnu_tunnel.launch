@@ -1,0 +1,13 @@
+<launch>
+  <arg name="direct_bag_path" default="" doc="Decoded tunnel bag with /os_cloud_node/points. Leave empty for live topics." />
+  <arg name="output_dir" default="$(find yh_livo)/Log/result/ntnu_tunnel/$(anon run)"
+       doc="Fresh directory for the offline LIO trajectory and IMU state trace." />
+  <node pkg="yh_livo" type="fastlivo_mapping" name="laserMapping" output="screen" required="true" clear_params="true">
+    <rosparam command="load" file="$(find yh_livo)/config/ntnu_tunnel.yaml" />
+    <param name="common/direct_bag_path" value="$(arg direct_bag_path)" type="str" />
+    <param name="evaluation/output_dir" value="$(arg output_dir)" type="str" />
+    <!-- The mapper writes ONLY_LIO poses to raw_trajectory.tum in offline trace mode. -->
+    <env name="YH_LIVO_ACCURACY_OUTPUT" value="$(arg output_dir)" />
+    <param name="evaluation/accuracy_trace" value="$(eval arg('direct_bag_path') != '')" type="bool" />
+  </node>
+</launch>

@@ -32,9 +32,12 @@ source devel/setup.bash
 
 | 任务 | 运行说明 | 关键入口 |
 | --- | --- | --- |
+| M2DGR gate_01 夜间 LIVO 与真值评测 | [时间换算、标定与 ATE](docs/experiments/m2dgr-gate/README.md) | [m2dgr_gate.launch](src/yh_livo/launch/m2dgr_gate.launch) |
+| NTNU Fyllingsdalen 隧道 LIO | [原始包解码与轨迹检查](docs/experiments/ntnu-tunnel/README.md) | [ntnu_tunnel.launch](src/yh_livo/launch/ntnu_tunnel.launch) |
 | Hilti exp18 走廊退化与入图连续性 | [参数和对照结果](docs/experiments/hilti.md) | [hilti_exp18.launch](src/yh_livo/launch/hilti_exp18.launch) |
 | Batch-LIO 思路在联合前端的验证 | [Hilti 和 NCD 的精度、耗时与复跑步骤](validation/batch_frontend_20261223/README.md) | [配置](src/yh_livo/config/batch/) · [对照脚本](scripts/benchmark_batch_frontend.py) |
 | NCD Quad-Easy 建图与 Medium 冷启动 | [快速入门](docs/experiments/ncd.md) · [验收方案](docs/experiments/ncd-protocol.md) | [ncd.launch](src/yh_livo/launch/ncd.launch) |
+| Hawkins RC2 在线修正里程计和建图 | [运行与逐帧核查](docs/experiments/hawkins-online-mapping.md) | [mapping_long_corridor.launch](src/yh_livo/launch/mapping_long_corridor.launch) · `corridor_mapping:=true` |
 | Hawkins 长走廊建图和重定位 | [数据准备与结论](docs/experiments/hawkins.md) | [hawkins_corridor.launch](src/yh_livo/launch/hawkins_corridor.launch) |
 
 已有 Hilti exp18 数据时，可直接运行两组前端对照。脚本按原始时间戳读包，关闭回环并分别保存轨迹、观测、启动参数和日志。
@@ -53,9 +56,10 @@ OUTPUT_DIR="$PWD/outputs/hilti_$(date +%Y%m%d_%H%M%S)" \
 | [src/yh_livo/](src/yh_livo/) | 主包的实现、公开头文件、ROS 消息、配置、启动文件和测试 |
 | [src/](src/) 下其他包 | BTC、KISS-Matcher、Livox 驱动和视觉工具库 |
 | [scripts/](scripts/README.md) | 构建、回放、数据检查和评分入口 |
-| [docs/](docs/development.md) · [openspec/](openspec/) | 开发指南、实验方法、系统规格和变更归档 |
-| `data/` · `dataset/` | 本地数据与标定文件，`dataset/` 指向 `data/` |
-| `outputs/` · `src/yh_livo/Log/` | 指定的实验输出及节点默认日志，均由 Git 忽略 |
+| [docs/](docs/development.md) · [openspec/](openspec/) | 开发指南、[参考论文](docs/papers/DALIO.pdf)、实验方法、系统规格和变更归档 |
+| [data/](data/README.md) · `dataset/` | 原始数据、预处理后的回放输入、真值与标定。两个入口指向相同文件 |
+| `logs/` · `outputs/` · `src/yh_livo/Log/` | 本地实验批次、指定输出和节点共享调试文件。轨迹、地图和评分跟随各批次保存 |
+| `.deps/` · `build/` · `devel/` | 本地依赖、当前工作区的构建目录与 ROS 运行环境 |
 | [validation/](validation/README.md) | 按实验批次保留的报告、验证脚本和证据清单 |
 
 ## 复现实验所需文件

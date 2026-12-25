@@ -1,0 +1,67 @@
+# M2DGR gate_01. Use scripts/prepare_m2dgr_gate.py to rebase signed point times.
+# Source: SJTU-ViSYS/M2DGR, calib/calibration_results.txt, revision 44acebee.
+common:
+  lid_topic: /velodyne_points
+  imu_topic: /handsfree/imu
+  img_topic: /camera/color/image_raw/compressed
+  img_compressed_en: true
+  img_en: 1
+  img_rate_hz: 0.0
+  lidar_en: 1
+  ros_driver_bug_fix: false
+
+extrin_calib:
+  # p_H = R_HL p_L + t_HL. H = Handsfree A9, L = VLP-32C, metres.
+  extrinsic_R: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+  extrinsic_T: [0.27255, -0.00053, 0.17954]
+  # p_C = R_CL p_L + t_CL. C = D435i RGB optical frame.
+  Rcl: [0.0, -1.0, 0.0, 0.0, 0.0, -1.0, 1.0, 0.0, 0.0]
+  Pcl: [0.00065, 0.65376, -0.30456]
+
+camera:
+  model: Pinhole
+  width: 640
+  height: 480
+  scale: 1.0
+  fx: 617.971050917033
+  fy: 616.445131524790
+  cx: 327.710279392468
+  cy: 253.976983707814
+  d0: 0.148000794688248
+  d1: -0.217835187249065
+  d2: 0.0
+  d3: 0.0
+
+time_offset:
+  img_time_offset: 0.0
+  imu_time_offset: 0.0
+  exposure_time_init: 0.0
+
+preprocess:
+  lidar_type: 2
+  scan_line: 32
+  scan_rate: 10
+  velodyne_time_scale: 1000.0  # float seconds to milliseconds
+  blind: 1.0
+  max_range: 200.0
+  point_filter_num: 3
+  filter_size_surf: 0.5
+  feature_extract_enabled: false
+
+imu:
+  imu_en: true
+  gravity_norm: 9.805
+  imu_int_frame: 30
+  # IMU_Processing uses cov * dt^2. Convert the four Handsfree noise
+  # densities to discrete covariance at the nominal 150 Hz (density^2 * Hz).
+  acc_cov: 0.2130386501491077
+  gyr_cov: 0.0008225719816711588
+  b_acc_cov: 0.00019550958505308626
+  b_gyr_cov: 0.00000003122684236938681
+
+evo:
+  seq_name: m2dgr_gate_01
+evaluation:
+  enabled: true
+loop_closure:
+  enabled: false

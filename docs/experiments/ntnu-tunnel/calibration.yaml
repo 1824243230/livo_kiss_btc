@@ -1,0 +1,87 @@
+# NTNU ARL LiDAR Degeneracy Datasets, Fyllingsdalen flight, 2023-09-01 UTC
+sequence: ntnu_arl_lidar_degeneracy_tunnel
+bag_sha256: f7fe86385ed80675929e1ee45808738cfa0386cb3129b10d1b4753aba1e6d1f7
+sources:
+  cad: https://github.com/ntnu-arl/lidar_degeneracy_datasets#extrinsics
+  radar_table_I: https://arxiv.org/pdf/2403.05332#page=5
+  driver: https://github.com/ntnu-arl/ouster-ros/tree/dev/sensor_sync_replay
+  factory: /os_cloud_node/metadata
+  factory_sha256: 3b1ea15e5298b1aeee7aa8aade8e1edced72cbc97cf172c8a6ef635f16204481
+
+# T_A_B maps B into A. Matrices are row-major, translations in metres.
+# CAD quaternions retain published precision. Matrices use normalized quaternions.
+extrinsics:
+  T_vectornav_os_sensor:
+    source: cad
+    # The CAD table names "LiDAR". We use the NTNU driver's default cloud frame.
+    t_m: [-0.00171, 0.02149, 0.0358]
+    q_xyzw: [0.000462, 0.0008483, 0.0028835, 0.9999954]
+    R: [[0.9999819316305810, -0.0057661893678393, 0.0016992564686699],
+        [0.0057677570261646, 0.9999829439683128, -0.0009191035597044],
+        [-0.0016939277609238, 0.0009288878514382, 0.9999981338863090]]
+  T_vectornav_radar:
+    source: cad
+    t_m: [0.07771, 0.02141, -0.03631]
+    q_xyzw: [0.953717, 0.0, -0.3007058, 0.0]
+    R: [[0.819152060736307, 0.0, -0.5735764128618445],
+        [0.0, -1.0, 0.0],
+        [-0.5735764128618445, 0.0, -0.819152060736307]]
+  T_os_sensor_os_lidar:
+    source: factory
+    t_m: [0.0, 0.0, 0.038195]
+    R: [[-1, 0, 0], [0, -1, 0], [0, 0, 1]]
+  T_os_sensor_os_imu:
+    source: factory
+    t_m: [-0.002441, -0.009725, 0.007533]
+    R: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+
+lidar:
+  model: Ouster OS0-128
+  serial: '122306000154'
+  firmware: v3.0.1
+  mode: 512x10
+  udp_profile: RNG19_RFL8_SIG16_NIR16_DUAL
+  metadata: ouster_metadata.json
+  beam_angles_deg: [beam_intrinsics.beam_altitude_angles, beam_intrinsics.beam_azimuth_angles]
+  beam_origin_mm: 27.116
+  pixel_shifts: lidar_data_format.pixel_shift_by_row
+  output_frame: os_sensor
+  output_topic: /os_cloud_node/points
+  output_return: 1
+  timing:
+    mode: TIME_FROM_SYNC_PULSE_IN
+    trigger_topic: /sensor_sync_node/trigger_2
+    trigger_id: "floor(column_timestamp_ns / 1000000000) - 1"
+    stamp_ns: "trigger[trigger_id].stamp_ns + column_timestamp_ns % 1000000000"
+    t_unit: ns_since_first_column
+
+imu:
+  model: VectorNav VN100
+  topic: /vectornav_node/uncomp_imu
+  frame: imu
+  rate_hz: 200
+  angular_velocity_unit: rad/s
+  acceleration_unit: m/s^2
+  # The message header carries trigger time. Per-unit corrections and Allan
+  # parameters are unavailable. Message covariance is not an Allan noise fit.
+  scale_and_misalignment: null
+  bias_calibration: null
+  noise_density: null
+  bias_random_walk: null
+radar:
+  model: Texas Instruments IWR6843AOP-EVM
+  topic: /radar/cloud
+  frame: radar
+  rate_hz: 10
+  fields: [x, y, z, intensity, velocity]
+  chirp_source: radar_table_I
+  start_frequency_ghz: 60
+  bandwidth_mhz: 1911.273
+  maximum_range_m: 15.999
+  maximum_doppler_m_s: 3.995
+  range_resolution_m: 0.0785
+  doppler_resolution_m_s: 0.133
+  azimuth_resolution_deg: 29
+  elevation_resolution_deg: 29
+  per_unit_calibration: null
+camera: null

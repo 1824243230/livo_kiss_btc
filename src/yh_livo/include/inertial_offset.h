@@ -9,7 +9,7 @@ namespace yh_livo {
 
 // Causal approximation to the low-frequency part of the offline velocity
 // smoother. Inputs are *uncorrected* gyro-heading poses in a Z-up frame.
-// This is a separate trajectory. Never feed its offset back to the map.
+// Do not feed this correlated offset back as an independent local measurement.
 class InertialOffset {
  public:
   enum class Profile { Standard, Corridor };

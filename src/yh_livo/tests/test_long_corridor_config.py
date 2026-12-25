@@ -20,6 +20,15 @@ def parameters(*args):
 
 
 class LongCorridorTest(unittest.TestCase):
+    def test_integrated_mapping_is_opt_in(self):
+        self.assertFalse(parameters().get('corridor_mapping/enabled', False))
+        p = parameters('corridor_mapping:=true', 'corridor_audit:=true')
+        self.assertTrue(p.get('corridor_mapping/enabled'))
+        self.assertTrue(p.get('corridor_mapping/audit'))
+        self.assertEqual(p['gyro_heading/corridor_tau_s'], 11.)
+        self.assertEqual(p['lio/grazing_noise_m'], .015)
+        self.assertFalse(p['uav/imu_rate_odom'])
+
     def test_spatial_correction(self):
         self.assertEqual(parameters().get('gyro_heading/corridor_tau_s', 0.), 0.)
         args = ['corridor_tau_s:=7']

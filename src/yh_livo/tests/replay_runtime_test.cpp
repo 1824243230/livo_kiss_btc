@@ -1,4 +1,5 @@
 #include "corridor_recovery.h"
+#include "corridor_mapping.h"
 #include "mapper_fixture.h"
 #include "recovery_runtime_test.h"
 #include <filesystem>
@@ -29,6 +30,90 @@ void inputs(LIVMapper& mapper,int scans=3) {
   }
   mapper.last_timestamp_imu=30.;
 }
+void CorridorExactImageStamp() {
+  auto mapper=makeTestMapper();
+  mapper->corridor_mapping_=std::make_unique<yh_livo::CorridorMapping>(.15);
+  mapper->slam_mode_=LIVO;
+  auto& measures=mapper->LidarMeasures;
+  measures.lio_vio_flg=VIO;
+  measures.measures.emplace_back();
+  auto& event=measures.measures.back();
+  // Epoch-sized seconds cannot represent every nanosecond. Exercise a
+  // signed correction across the second boundary in both directions.
+  for(int64_t shift : {-137LL, 137LL}) {
+    event.image_header_ns=1517157362000000000LL+(shift<0 ? 51 : -51);
+    event.image_correction_ns=shift;
+    const auto expected=static_cast<uint64_t>(event.image_header_ns+shift);
+    ros::Time t;
+    t.fromNSec(expected);
+    measures.last_lio_update_time=event.lio_time=event.vio_time=t.toSec();
+    REQUIRE(mapper->measurementStamp().toNSec()==expected);
+    const auto pose=Eigen::Isometry3d::Identity();
+    mapper->corridor_mapping_->commit(expected,mapper->_state,pose,false);
+    std::ostringstream tum;
+    mapper->writeFramePose(tum,event.vio_time,pose);
+    const std::string exact=shift<0 ? "1517157361.999999914 " : "1517157362.000000086 ";
+    REQUIRE(tum.str().rfind(exact,0)==0);
+    mapper->corridor_mapping_->insert(expected,PointCloudXYZI{},pose,false);
+  }
+  event.image_header_ns=5;
+  event.image_correction_ns=-10;
+  bool invalid=false;
+  try { mapper->measurementStamp(); }
+  catch(const std::invalid_argument&) { invalid=true; }
+  REQUIRE(invalid);
+}
+
+void CorridorInterruptedMapFails() {
+  const auto dir=std::filesystem::temp_directory_path()/
+      ("corridor-interrupted-"+std::to_string(ros::WallTime::now().toNSec()));
+  auto mapper=makeTestMapper();
+  mapper->corridor_mapping_=std::make_unique<yh_livo::CorridorMapping>(.15,dir.string());
+  mapper->slam_mode_=LIVO;
+  mapper->imu_en=mapper->gyro_heading_en_=true;
+  mapper->corridor_tau_s_=11.;
+  mapper->p_imu->IMU_mean_acc_norm=G_m_s2;
+  mapper->voxelmap_manager->config_setting_.observability_en_=true;
+  auto& measures=mapper->LidarMeasures;
+  measures.lio_vio_flg=VIO;
+  measures.measures.emplace_back();
+  auto& event=measures.measures.back();
+  event.image_header_ns=10000000000LL;
+  event.image_correction_ns=0;
+  measures.last_lio_update_time=event.lio_time=event.vio_time=10.;
+  for(int i=100; i>=0; --i)
+    mapper->heading_samples_.push_back({10.-.005*i,V3D::Zero(),V3D(0.,0.,G_m_s2)});
+  REQUIRE(mapper->commitEstimate());
+  REQUIRE(mapper->lidar_map_inited && mapper->ekf_finish_once);
+  PointCloudXYZI cloud;
+  PointType p{};
+  p.x=1.f;
+  cloud.push_back(p);
+  mapper->corridor_mapping_->insert(event.image_header_ns,cloud,Eigen::Isometry3d::Identity(),true);
+  REQUIRE(mapper->corridor_mapping_->cloud().size()==1);
+
+  // Trigger the real callback's gap detector after the first insertion.
+  mapper->localization_config_.sensor_timeout=.1;
+  for(int second : {10,11}) {
+    auto sample=boost::make_shared<sensor_msgs::Imu>();
+    sample->header.stamp=ros::Time(second,0);
+    sample->linear_acceleration.z=G_m_s2;
+    mapper->imu_cbk(sample);
+  }
+  REQUIRE(mapper->imu_discontinuous_ && !mapper->ekf_finish_once);
+  bool revoked=false;
+  try { mapper->publish_odometry(mapper->pubOdomAftMapped); }
+  catch(const std::runtime_error&) { revoked=true; }
+  REQUIRE(revoked);
+  mapper->direct_done_=true;  // The failure path must also terminate at EOF.
+  bool failed=false;
+  try { mapper->run(); }
+  catch(const std::runtime_error&) { failed=true; }
+  const bool exported=std::filesystem::exists(dir/"corridor_map.pcd");
+  std::filesystem::remove_all(dir);
+  REQUIRE(failed && !exported);
+}
+
 void RecoveryCausalPrefix() {
   using namespace yh_livo;
   // Replace all three streams beyond the last IMU sample required for the
@@ -917,6 +1002,8 @@ int main(int argc,char** argv) {
   return test_support::run(argc,argv,{
     {"BootstrapAndRejection",BootstrapAndRejection},{"CommitAndAdmission",CommitAndAdmission},
     {"MainStreamsOnly",MainStreamsOnly},
+    {"CorridorExactImageStamp",CorridorExactImageStamp},
+    {"CorridorInterruptedMapFails",CorridorInterruptedMapFails},
     {"EchoTimeAndIdentity",EchoTimeAndIdentity},
     {"EchoResetAndMissing",EchoResetAndMissing},
     {"OnlineZeroVisual",OnlineZeroVisual},
