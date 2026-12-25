@@ -371,7 +371,7 @@ def report(root,rows,equivalence):
     manifest={name:sha(Path(__file__).with_name(name)) for name in
               ('evaluate_hawkins.py','hawkins_recovery.py','hawkins_corridor_lio.py',
                'corridor_holdout.py','corridor_score.py')}
-    manifest.update(reference=sha(ROOT/'dataset/Long_Corridor_Rosbag/ground_truth_path.csv'),
+    manifest.update(reference=sha(ROOT/'data/Long_Corridor_Rosbag/ground_truth_path.csv'),
                     protocol=sha(root/'protocol.md'),fields=sha(root/'fields.csv'),
                     old=sha(root/'P0/manifest.json'),new=sha(root/'new/manifest.json'))
     data=dict(rows=rows,holdout=held,verdict=result,parity=equivalence,prefix=evidence,manifest=manifest)

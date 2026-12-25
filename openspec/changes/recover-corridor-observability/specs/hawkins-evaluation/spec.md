@@ -18,7 +18,7 @@
 
 ### Requirement: 首发轨迹的完整性与实时判定
 
-评估 SHALL 以订阅端首次收到的 `/aft_mapped_to_init` 为主轨迹，按指定 `dataset/Long_Corridor_Rosbag/ground_truth_path.csv` 的重叠时刻插值，全程只允许一次固定尺度刚体对齐。必须分别判定数据有效性、精度和实时性，不能用单独修正、内部记录或离线重估替换首发轨迹。
+评估 SHALL 以订阅端首次收到的 `/aft_mapped_to_init` 为主轨迹，按指定 `data/Long_Corridor_Rosbag/ground_truth_path.csv` 的重叠时刻插值，全程只允许一次固定尺度刚体对齐。必须分别判定数据有效性、精度和实时性，不能用单独修正、内部记录或离线重估替换首发轨迹。
 
 #### Scenario: 全程覆盖及时间身份
 

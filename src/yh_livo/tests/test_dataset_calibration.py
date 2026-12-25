@@ -8,7 +8,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 import yaml
 
-DATA = Path(__file__).resolve().parents[3] / 'dataset'
+DATA = Path(__file__).resolve().parents[3] / 'data'
 
 
 def launch(name, *args):

@@ -52,6 +52,6 @@ roslaunch --dump-params yh_livo ncd.launch camera:=cam0
 
 ## 数据和版本
 
-- 原始数据放在 `data/`，`dataset` 为相对链接。Hawkins 原始内外参在 [long_corridor.yaml](../src/yh_livo/config/long_corridor.yaml) 的 `calibration_reference` 中，离线评分另需参考轨迹。本地依赖位于 `.deps/`。构建脚本支持带 `.catkin` 标记的 `.deps/velodyne/` 作为 Noetic 解码器依赖前缀。
+- 原始数据统一放在 `data/`。Hawkins 原始内外参在 [long_corridor.yaml](../src/yh_livo/config/long_corridor.yaml) 的 `calibration_reference` 中，离线评分另需参考轨迹。本地依赖位于 `.deps/`。构建脚本支持带 `.catkin` 标记的 `.deps/velodyne/` 作为 Noetic 解码器依赖前缀。
 - 新实验可显式指定 `outputs/<批次>/`。节点还会写入 `src/yh_livo/Log/` 下的共享调试文件。需要这些文件时串行运行，并在下次启动前单独保存。
 - [validation/](../validation/README.md) 保存可复核的实验批次。NCD 和 Hawkins 的部分脚本把源码相对路径与文件摘要一起登记。目录迁移会改变版本标识，新回放使用新目录。历史清单、补丁和 [变更归档](../openspec/changes/archive/) 保留原路径，复核历史版本时请配合当时的源码使用。

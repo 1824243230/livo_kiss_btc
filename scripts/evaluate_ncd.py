@@ -311,7 +311,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest='stage',required=True)
     prep=sub.add_parser('prepare')
-    prep.add_argument('--dataset',type=Path,default=ROOT/'dataset')
+    prep.add_argument('--dataset',type=Path,default=ROOT/'data')
     prep.add_argument('--rig',type=Path,default=ROOT/'.deps/src/halo_description/urdf/halo.urdf.xacro')
     prep.add_argument('--camera',choices=['cam0','cam3'],default='cam0')
     prep.add_argument('--split',help='absolute Easy second lap start, seconds')

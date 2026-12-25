@@ -49,7 +49,7 @@ def dump(path, obj):
 def inputs():
     files = dict(bag=DATA/'livo.bag', mask=DATA/'valid_mask.png',
                  config=PKG/'config/long_corridor.yaml',
-                 raw=ROOT/'dataset/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag',
+                 raw=ROOT/'data/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag',
                  node=ROOT/'devel/lib/yh_livo/fastlivo_mapping')
     files['runner'] = Path(__file__).resolve()
     files['ros_wrapper'] = PKG/'tests/run_ros_test.py'
@@ -610,7 +610,7 @@ def registered_parameters(root,out,group):
 
 def verify(root,groups,report=None):
     from evaluate_hawkins import load
-    path = ROOT/'dataset/Long_Corridor_Rosbag/ground_truth_path.csv'
+    path = ROOT/'data/Long_Corridor_Rosbag/ground_truth_path.csv'
     require(sha(path)=='e4b6d79ac500d517dbb88c8933df31ca6b0bffb2fdf5e5988456be81f7280b64','reference changed')
     ref = load(path,True)
     rows,controls,equivalent,params = {},{},{},None

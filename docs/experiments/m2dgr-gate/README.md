@@ -1,6 +1,6 @@
 # M2DGR gate_01 夜间绕门测试
 
-[上海交通大学 M2DGR 序列表](https://github.com/SJTU-ViSYS/M2DGR#dataset-sequences)中的 gate_01 采于 2021-07-31，时长约 172 秒。原始文件位于工作区 `dataset/gate/`。前端使用激光、惯性和彩色图像，不使用 GNSS、参考轨迹或回环优化。
+[上海交通大学 M2DGR 序列表](https://github.com/SJTU-ViSYS/M2DGR#dataset-sequences)中的 gate_01 采于 2021-07-31，时长约 172 秒。原始文件位于工作区 `data/gate/`。前端使用激光、惯性和彩色图像，不使用 GNSS、参考轨迹或回环优化。
 
 ## 复测
 
@@ -15,14 +15,14 @@ mkdir -p logs
 run="$(mktemp -d "$PWD/logs/m2dgr_gate.XXXXXX")"
 roslaunch yh_livo m2dgr_gate.launch output_dir:="$run/mapping"
 /usr/bin/python3 scripts/evaluate_m2dgr_gate.py "$run/mapping/raw_trajectory.tum" \
-  --gt dataset/gate/gate_01.txt --out "$run/evaluation"
+  --gt data/gate/gate_01.txt --out "$run/evaluation"
 ```
 
 按[官方激光里程计评测方法](https://github.com/SJTU-ViSYS/M2DGR#evaluation)用 evo 复核。命令不启用尺度校正。后一个文件只规范了原始轨迹的空格，保持各列数据不变。
 
 ```bash
-evo_ape tum dataset/gate/gate_01.txt "$run/evaluation/xsens_estimated.tum" -a -r trans_part --t_max_diff 0.01
-evo_ape tum dataset/gate/gate_01.txt "$run/evaluation/handsfree_estimated.tum" -a -r trans_part --t_max_diff 0.01
+evo_ape tum data/gate/gate_01.txt "$run/evaluation/xsens_estimated.tum" -a -r trans_part --t_max_diff 0.01
+evo_ape tum data/gate/gate_01.txt "$run/evaluation/handsfree_estimated.tum" -a -r trans_part --t_max_diff 0.01
 ```
 
 ## 文件与传感器
@@ -50,7 +50,7 @@ evo_ape tum dataset/gate/gate_01.txt "$run/evaluation/handsfree_estimated.tum" -
 仅在派生包缺失时执行以下命令。需要另存时可传入 `--out 新路径.bag`，再用启动参数 `direct_bag_path` 指向该文件。
 
 ```bash
-/usr/bin/python3 scripts/prepare_m2dgr_gate.py dataset/gate/gate_01.bag
+/usr/bin/python3 scripts/prepare_m2dgr_gate.py data/gate/gate_01.bag
 /usr/bin/python3 scripts/test_m2dgr_gate.py -v
 ```
 

@@ -1,6 +1,6 @@
 # NTNU ARL · Fyllingsdalen 隧道
 
-`dataset/shuju/tunnel.bag` 与 [LiDAR Degeneracy Datasets 官方原包](https://huggingface.co/datasets/ntnu-arl/lidar_degeneracy_datasets/blob/main/tunnel.bag) 的 SHA-256 一致。采集时间为 2023-09-01，约 324 秒。[数据集说明](https://github.com/ntnu-arl/lidar_degeneracy_datasets)记载无人机在挪威卑尔根自行车隧道内飞过一段约 500 m 长、8 m 宽的直道。
+`data/shuju/tunnel.bag` 与 [LiDAR Degeneracy Datasets 官方原包](https://huggingface.co/datasets/ntnu-arl/lidar_degeneracy_datasets/blob/main/tunnel.bag) 的 SHA-256 一致。采集时间为 2023-09-01，约 324 秒。[数据集说明](https://github.com/ntnu-arl/lidar_degeneracy_datasets)记载无人机在挪威卑尔根自行车隧道内飞过一段约 500 m 长、8 m 宽的直道。
 
 **本序列没有相机图像，也没有公开的逐时刻位姿真值。** 可在本项目运行激光惯性里程计（LIO）。本配置保留毫米波雷达供后续实验，当前前端只使用激光点云和外置 IMU。
 
@@ -15,7 +15,7 @@ export LD_LIBRARY_PATH="$PWD/.deps/install/lib:${LD_LIBRARY_PATH:-}"
 mkdir -p "$PWD/logs"
 out="$(mktemp -d "$PWD/logs/ntnu_tunnel.XXXXXX")"
 roslaunch yh_livo ntnu_tunnel.launch \
-  direct_bag_path:="$PWD/dataset/shuju/tunnel_lio.bag" output_dir:="$out"
+  direct_bag_path:="$PWD/data/shuju/tunnel_lio.bag" output_dir:="$out"
 wc -l "$out/raw_trajectory.tum"
 ```
 
@@ -43,13 +43,13 @@ wc -l "$out/raw_trajectory.tum"
 source /opt/ros/noetic/setup.bash
 export PYTHONPATH="$PWD/.deps/ouster-sdk:${PYTHONPATH:-}"
 mkdir -p "$PWD/logs"
-/usr/bin/python3 scripts/prepare_ntnu_tunnel.py dataset/shuju/tunnel.bag \
+/usr/bin/python3 scripts/prepare_ntnu_tunnel.py data/shuju/tunnel.bag \
   --out "$(mktemp -d "$PWD/logs/ntnu_decode.XXXXXX")" --decode
 ```
 
 首尾两帧不完整，保留帧号 97–3337。根据[同步驱动的计数规则](https://github.com/ntnu-arl/ouster-ros/blob/dev/sensor_sync_replay/src/lidar_packet_handler.h#L249-L339)，对每一列取硬件时间整数秒减 1 匹配 `trigger_2.frame_id`，再把纳秒余数加到该触发器的时间。每个完整扫描都跨过一次 10 Hz 触发边界，逐列计算可消除硬件秒计数的跳变。解码后首列时间为 1693536404.253536176，最后一帧最后一个有效点时间为 1693536728.349117400，均落在 VN100 记录区间内。
 
-运行 `/usr/bin/python3 scripts/test_prepare_ntnu_tunnel.py -v` 可核对触发计数、CAD 旋转、厂内变换和点云格式。文件测试读取 `dataset/shuju` 下的本地数据。
+运行 `/usr/bin/python3 scripts/test_prepare_ntnu_tunnel.py -v` 可核对触发计数、CAD 旋转、厂内变换和点云格式。文件测试读取 `data/shuju` 下的本地数据。
 
 ## 真值与评测边界
 

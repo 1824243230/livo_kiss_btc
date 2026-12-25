@@ -22,4 +22,4 @@
 - [ncd_stage2_capture.py](ncd_stage2_capture.py)、[run_ncd_motion_matrix.py](run_ncd_motion_matrix.py) 和 [score_ncd_stage2.py](score_ncd_stage2.py) 用于组合实验。操作顺序和输入清单见[复跑步骤](../docs/experiments/ncd-protocol.md)。
 - `ncd_common.py`、`ncd_easy.py`、`ncd_medium.py` 和 `ncd_replay.py` 也被历史验证脚本导入。保留这些模块及研究脚本的原有路径，便于按既有命令复现。
 
-原先混在数据目录内的四个工具集中在 [ncd/](ncd/)。旧的 `data/ncd/` 和 `dataset/ncd/` 通过相对链接调用同一份实现。原始 bag 和真值仍放在数据目录。
+原先混在数据目录内的四个工具集中在 [ncd/](ncd/)。`data/ncd/` 通过相对链接保留原有命令入口。原始 bag 和真值仍放在数据目录。

@@ -61,7 +61,7 @@ def score(ref, est):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("trajectory", type=Path, help="Handsfree raw_trajectory.tum")
-    parser.add_argument("--gt", type=Path, default=Path("dataset/gate/gate_01.txt"))
+    parser.add_argument("--gt", type=Path, default=Path("data/gate/gate_01.txt"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     rig = yaml.safe_load(RIG.read_text())

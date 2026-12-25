@@ -57,7 +57,7 @@ OUTPUT_DIR="$PWD/outputs/hilti_$(date +%Y%m%d_%H%M%S)" \
 | [src/](src/) 下其他包 | BTC、KISS-Matcher、Livox 驱动和视觉工具库 |
 | [scripts/](scripts/README.md) | 构建、回放、数据检查和评分入口 |
 | [docs/](docs/development.md) · [openspec/](openspec/) | 开发指南、[参考论文](docs/papers/DALIO.pdf)、实验方法、系统规格和变更归档 |
-| [data/](data/README.md) · `dataset/` | 原始数据、预处理后的回放输入、真值与标定。两个入口指向相同文件 |
+| [data/](data/README.md) | 原始数据、预处理后的回放输入、真值与标定 |
 | `logs/` · `outputs/` · `src/yh_livo/Log/` | 本地实验批次、指定输出和节点共享调试文件。轨迹、地图和评分跟随各批次保存 |
 | `.deps/` · `build/` · `devel/` | 本地依赖、当前工作区的构建目录与 ROS 运行环境 |
 | [validation/](validation/README.md) | 按实验批次保留的报告、验证脚本和证据清单 |

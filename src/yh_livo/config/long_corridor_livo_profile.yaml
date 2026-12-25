@@ -2,9 +2,9 @@
 dataset: SubT-MRS
 sequence: SubT_MRS_Hawkins_Long_Corridor_RC
 platform: RC2
-bag: dataset/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag
+bag: data/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag
 # The reference is optional, only used for offline scoring.
-reference: dataset/Long_Corridor_Rosbag/ground_truth_path.csv
+reference: data/Long_Corridor_Rosbag/ground_truth_path.csv
 calibration: src/yh_livo/config/long_corridor.yaml
 calibration_key: calibration_reference
 rectification: validation/hawkins_corridor/rectify.yaml

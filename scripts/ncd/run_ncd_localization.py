@@ -35,7 +35,7 @@ def main():
     profile = sensor_profile(args.camera)
     identity = common.map_identity(prior, profile["id"])
     name = SEQUENCES[args.query]
-    bag = WORKSPACE / "dataset" / name / (name + ".bag")
+    bag = WORKSPACE / "data" / name / (name + ".bag")
     sequence = dict(bag=str(bag), **inspect_bag(bag, profile))
     if args.output:
         output = args.output.resolve()

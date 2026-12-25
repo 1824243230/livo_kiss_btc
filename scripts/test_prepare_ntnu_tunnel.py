@@ -13,7 +13,7 @@ import prepare_ntnu_tunnel as tunnel
 
 ROOT = Path(__file__).resolve().parents[1]
 REF = ROOT / "docs/experiments/ntnu-tunnel"
-DATA = ROOT / "dataset/shuju"
+DATA = ROOT / "data/shuju"
 
 
 class TunnelTest(unittest.TestCase):

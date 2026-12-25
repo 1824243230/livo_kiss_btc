@@ -12,7 +12,7 @@ case "$mode" in
 esac
 if (( $# )); then shift; fi
 if (( $# == 0 )); then set -- control closest neighbors retry combined all; fi
-bag="$PWD/dataset/Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag"
+bag="$PWD/data/Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag"
 out=${OUTPUT_DIR:-"$PWD/src/yh_livo/Log/hilti_frontend_${mode}_$(date +%Y%m%d_%H%M%S)"}
 mkdir -p "$out"
 out="$(realpath "$out")"

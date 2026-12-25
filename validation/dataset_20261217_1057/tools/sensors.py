@@ -12,7 +12,7 @@ import ncd_common as c
 
 def main():
     dest=HERE/'provenance'
-    files=sorted((ROOT/'dataset').glob('*/*.bag'))
+    files=sorted((ROOT/'data').glob('*/*.bag'))
     for bagfile in files:
         hilti=bagfile.name.startswith('exp18')
         name='hilti' if hilti else bagfile.stem.split('-')[-1]

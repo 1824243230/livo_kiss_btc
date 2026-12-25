@@ -4,7 +4,7 @@
 
 ## 用 Quad-Easy 建图
 
-将两份 ROS bag 分别放入 `dataset/2021-07-01-10-37-38-quad-easy/` 和 `dataset/2021-07-01-11-31-35_0-quad-medium/`，文件名为所在目录名加 `.bag`。使用[直接回放脚本](../../scripts/ncd/run_ncd_direct.sh)开启回环并导出地图。建图输出目录 `$run_dir/easy` 须为新目录。重复运行时请更换 `run_dir`。
+将两份 ROS bag 分别放入 `data/2021-07-01-10-37-38-quad-easy/` 和 `data/2021-07-01-11-31-35_0-quad-medium/`，文件名为所在目录名加 `.bag`。使用[直接回放脚本](../../scripts/ncd/run_ncd_direct.sh)开启回环并导出地图。建图输出目录 `$run_dir/easy` 须为新目录。重复运行时请更换 `run_dir`。
 
 ```bash
 run_dir="$PWD/src/yh_livo/Log/btc_run"
@@ -33,7 +33,7 @@ Quad 离线建图在回环优化完成后读取同一包的 `/os_cloud_node/imu`
 ```bash
 medium=2021-07-01-11-31-35_0-quad-medium
 roslaunch yh_livo ncd.launch camera:=cam0 map_path:="$map" btc_index_path:="$map.btc" \
-  direct_bag_path:="$PWD/dataset/$medium/$medium.bag" output_dir:="$run_dir/medium" \
+  direct_bag_path:="$PWD/data/$medium/$medium.bag" output_dir:="$run_dir/medium" \
   save_relocalization_queries:=true
 ```
 

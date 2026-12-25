@@ -1,6 +1,6 @@
 # 本地数据集与传感器配置
 
-从工作区根目录运行 `source devel/setup.bash`。下表中的目录均相对于 `dataset/`。每个启动文件会把对应的传感器参数加载到 `/laserMapping`。
+从工作区根目录运行 `source devel/setup.bash`。下表中的目录均相对于 `data/`。每个启动文件会把对应的传感器参数加载到 `/laserMapping`。
 
 | 数据目录 | 建图入口及选项 | 传感器配置 | 相机内参 |
 | --- | --- | --- | --- |
@@ -19,7 +19,7 @@
 ```bash
 source devel/setup.bash
 roslaunch yh_livo hilti_uzh.launch \
-  direct_bag_path:="$PWD/dataset/Hilti-2021/UZH_Tracking_Area_Run_2/UZH_Tracking_Area_Run_2.bag" \
+  direct_bag_path:="$PWD/data/Hilti-2021/UZH_Tracking_Area_Run_2/UZH_Tracking_Area_Run_2.bag" \
   use_rviz:=true
 ```
 

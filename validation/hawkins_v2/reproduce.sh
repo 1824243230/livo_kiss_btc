@@ -14,7 +14,7 @@ source /opt/ros/noetic/setup.bash
 source devel/setup.bash
 export LD_LIBRARY_PATH="$PWD/.deps/install/lib:$LD_LIBRARY_PATH"
 bin="$PWD/devel/lib/yh_livo"
-src="$PWD/dataset/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag"
+src="$PWD/data/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag"
 cd "$out"
 /usr/bin/python3 prepare.py
 "$bin/decode_velodyne_bag" "$src" input/decoded.bag "$(rospack find velodyne_pointcloud)/params/VLP16db.yaml" --images >decode.log 2>&1

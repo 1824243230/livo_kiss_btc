@@ -23,7 +23,7 @@ for seq in easy medium; do
     mkdir "$d"
     echo "$(date -Ins) $seq $camera $mode"
     args=(yh_livo mapping_livo_loop.launch "params_file:=$cfg/ncd.yaml" "camera_params_file:=$cfg/$camfile"
-          "calibration_id:=$rig" "direct_bag_path:=$PWD/dataset/$bag/$bag.bag" "output_dir:=$d"
+          "calibration_id:=$rig" "direct_bag_path:=$PWD/data/$bag/$bag.bag" "output_dir:=$d"
           "seq_name:=benchmark_${seq}_${camera}_${mode}" loop_enabled:=false img_rate_hz:=0
           record_observations:=true save_pcd:=false use_sim_time:=false)
     if [[ $mode != native ]]; then
@@ -47,7 +47,7 @@ for seq in easy medium; do
     fi
     grep -a 'DIRECT BAG.*finished:' "$d/launch.log"
     wc -l "$d/raw_trajectory.tum"
-    /usr/bin/python3 -B dataset/ncd/eval_ncd_ape.py "$d/raw_trajectory.tum" "dataset/ground_truth/gt-nc-quad-$seq.csv" --rig "$here/../provenance/halo.urdf.xacro" > "$d/ape.txt" 2>&1 || echo 'review APE'
+    /usr/bin/python3 -B scripts/ncd/eval_ncd_ape.py "$d/raw_trajectory.tum" "data/ground_truth/gt-nc-quad-$seq.csv" --rig "$here/../provenance/halo.urdf.xacro" > "$d/ape.txt" 2>&1 || echo 'review APE'
     cat "$d/ape.txt"
   done
 done

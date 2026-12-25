@@ -1,5 +1,5 @@
 <launch>
-  <arg name="direct_bag_path" default="$(find yh_livo)/../../dataset/gate/gate_01_livo.bag"
+  <arg name="direct_bag_path" default="$(find yh_livo)/../../data/gate/gate_01_livo.bag"
        doc="Prepared gate_01 bag with scan-start timestamps." />
   <arg name="output_dir" default="$(find yh_livo)/Log/result/m2dgr_gate/$(anon run)" />
   <arg name="use_rviz" default="false" />

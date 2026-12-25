@@ -18,7 +18,7 @@
 | Quad-Easy | `2021-07-01-10-37-38-quad-easy.bag` | `ground_truth/gt-nc-quad-easy.csv` |
 | Quad-Medium | `2021-07-01-11-31-35_0-quad-medium.bag` | `ground_truth/gt-nc-quad-medium.csv` |
 
-工作区的 `dataset/` 下有两个与 bag 同名的子目录。各目录直接存放该序列的 bag 和 GT CSV。主实验使用物理 cam0 和 `ncd2021_c1`。两个目录中的 `cam3-results-imucam.txt` 属于另一物理相机。Base 到 Alphasense IMU 的变换取自固定版本的官方设备模型，提供 `halo.urdf.xacro` 及同目录 `alphasense.urdf.xacro`。[官方模型版本](https://github.com/ori-drs/halo_description/tree/650f40096896423b49585804069309dfff370db8/urdf)
+工作区的 `data/` 下有两个与 bag 同名的子目录。各目录直接存放该序列的 bag 和 GT CSV。主实验使用物理 cam0 和 `ncd2021_c1`。两个目录中的 `cam3-results-imucam.txt` 属于另一物理相机。Base 到 Alphasense IMU 的变换取自固定版本的官方设备模型，提供 `halo.urdf.xacro` 及同目录 `alphasense.urdf.xacro`。[官方模型版本](https://github.com/ori-drs/halo_description/tree/650f40096896423b49585804069309dfff370db8/urdf)
 
 **复现整次实验。** 使用 ROS Noetic、已构建的 `fastlivo_mapping` 与 ROS 系统 Python 3（NumPy、SciPy、OpenCV 和 PyYAML）。另一个终端先运行 `roscore`，再在工作区按顺序执行下列命令。每次新实验取新的 `RUN`，目录由 `prepare` 创建。默认以真值轨迹中段返回起点的位置划分 Easy 两圈，亦可在准备阶段用 `--split` 指定独立确定的绝对时间。
 
@@ -28,7 +28,7 @@ source /opt/ros/noetic/setup.bash
 source devel/setup.bash
 RUN="$PWD/src/yh_livo/Log/ncd_acceptance/cam0-02"
 RIG="$PWD/.deps/src/halo_description/urdf/halo.urdf.xacro"
-/usr/bin/python3 scripts/evaluate_ncd.py prepare --run "$RUN" --camera cam0 --dataset "$PWD/dataset" --rig "$RIG"
+/usr/bin/python3 scripts/evaluate_ncd.py prepare --run "$RUN" --camera cam0 --dataset "$PWD/data" --rig "$RIG"
 /usr/bin/python3 scripts/evaluate_ncd.py mapping --run "$RUN" --mode both
 /usr/bin/python3 scripts/evaluate_ncd.py localize --run "$RUN" --start all
 /usr/bin/python3 scripts/evaluate_ncd.py score --run "$RUN"

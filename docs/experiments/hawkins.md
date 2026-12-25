@@ -15,7 +15,7 @@ source devel/setup.bash
 mkdir -p "$PWD/outputs"
 input="$(mktemp -d "$PWD/outputs/rc2_XXXXXXXX")"
 rosrun yh_livo decode_velodyne_bag \
-  "$PWD/dataset/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag" \
+  "$PWD/data/Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag" \
   "$input/decoded.bag" "$(rospack find velodyne_pointcloud)/params/VLP16db.yaml" --images
 rosrun yh_livo rectify_mei_bag "$input/decoded.bag" "$input/livo.bag" \
   "$PWD/validation/hawkins_corridor/rectify.yaml"
@@ -91,7 +91,7 @@ roslaunch yh_livo mapping_long_corridor.launch \
   direct_bag_path:="$input/livo.bag" output_dir:="$run" \
   seq_name:="$(basename "$run")" inertial_tau_s:=4 save_pcd:=false
 /usr/bin/python3 scripts/evaluate_hawkins.py \
-  --reference "$PWD/dataset/Long_Corridor_Rosbag/ground_truth_path.csv" \
+  --reference "$PWD/data/Long_Corridor_Rosbag/ground_truth_path.csv" \
   "$run/raw_trajectory.tum" "$run/gyro_trajectory.tum" "$run/inertial_trajectory.tum"
 ```
 
@@ -168,7 +168,7 @@ acc=$(sed -nE 's/.*IMU initialized: mean acceleration ([0-9.]+).*/\1/p' "$run/la
 
 ## 长廊弱方向恢复实验
 
-本实验的指标来自外部订阅的首发 `/aft_mapped_to_init`。估计器只能接收校正后的点云、相机和 IMU。参考轨迹 `dataset/Long_Corridor_Rosbag/ground_truth_path.csv` 仅在运行结果封存后交给评分程序。一次 RC2 采集的多次回放不能增加独立样本数。既有的航向、速度修正话题、优化地图与离线轨迹均不参与更新和主评分。
+本实验的指标来自外部订阅的首发 `/aft_mapped_to_init`。估计器只能接收校正后的点云、相机和 IMU。参考轨迹 `data/Long_Corridor_Rosbag/ground_truth_path.csv` 仅在运行结果封存后交给评分程序。一次 RC2 采集的多次回放不能增加独立样本数。既有的航向、速度修正话题、优化地图与离线轨迹均不参与更新和主评分。
 
 ### 复现实验
 

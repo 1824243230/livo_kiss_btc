@@ -38,9 +38,9 @@ def run(root, dest):
     override = dest/'explicit.yaml'
     override.write_text(yaml.safe_dump(config))
     out = dest/'capture'
-    # IN_OPEN observes the inode, including reads via the dataset symlink.
+    # IN_OPEN detects any process opening the reference file.
     # Do not move, chmod, or read the user's reference to test isolation.
-    ref = h.ROOT/'dataset/Long_Corridor_Rosbag/ground_truth_path.csv'
+    ref = h.ROOT/'data/Long_Corridor_Rosbag/ground_truth_path.csv'
     libc = ctypes.CDLL(None, use_errno=True)
     fd = libc.inotify_init1(os.O_CLOEXEC | os.O_NONBLOCK)
     if fd < 0:

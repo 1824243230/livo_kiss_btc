@@ -23,7 +23,7 @@ import ncd_easy
 
 PROV=HERE/'provenance'
 OUTPUT=HERE/'analysis'
-DATA=ROOT/'dataset'
+DATA=ROOT/'data'
 
 
 def write_rows(path, keys, rows):

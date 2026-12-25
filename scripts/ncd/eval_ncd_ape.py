@@ -24,7 +24,7 @@ def read_reference(path, rig):
         return ncd.read_gt(path, ncd.base_imu(rig))
     reference = ncd.read_tum(path)
     # The TUM copies shipped alongside the Quad bags still describe the Base frame.
-    if path.name in QUAD_GT_FILES.values() and WORKSPACE / "dataset" in path.resolve().parents:
+    if path.name in QUAD_GT_FILES.values() and WORKSPACE / "data" in path.resolve().parents:
         return ncd.Trajectory(reference.times, reference.poses @ ncd.base_imu(rig))
     return reference
 
@@ -93,7 +93,7 @@ def main():
                 print(f"Quad-{seq}: no completed replay in {RUNS}", file=sys.stderr)
                 continue
             print(f"Quad-{seq}: {latest[seq]}")
-            evaluate(latest[seq], WORKSPACE / "dataset/ground_truth" / gt_name, args.rig)
+            evaluate(latest[seq], WORKSPACE / "data/ground_truth" / gt_name, args.rig)
     except (OSError, ValueError, TypeError, KeyError, np.linalg.LinAlgError) as error:
         parser.exit(2, f"APE evaluation failed: {error}\n")
 

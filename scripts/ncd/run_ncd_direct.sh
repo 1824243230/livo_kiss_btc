@@ -85,7 +85,7 @@ run_sequence() {
     easy) bag_name=2021-07-01-10-37-38-quad-easy ;;
     medium) bag_name=2021-07-01-11-31-35_0-quad-medium ;;
   esac
-  local data_dir="$workspace/dataset/$bag_name"
+  local data_dir="$workspace/data/$bag_name"
   local bag="$data_dir/$bag_name.bag" gt="$data_dir/gt-nc-quad-$sequence.csv"
   if [[ ! -s "$bag" ]]; then
     echo "Bag missing or empty: $bag" >&2
