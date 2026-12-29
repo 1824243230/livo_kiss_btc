@@ -30,6 +30,8 @@ source devel/setup.bash
 
 ## 选择实验
 
+[6 个数据包的位置 RMSE 报告](validation/rmse_0f945fb/README.md)汇总了 Quad、Hilti、Hawkins 和 UZH 的 11 组建图结果，附[误差曲线](validation/rmse_0f945fb/rmse.png)和[评分表](validation/rmse_0f945fb/results.csv)。
+
 | 任务 | 运行说明 | 关键入口 |
 | --- | --- | --- |
 | M2DGR gate_01 夜间 LIVO 与真值评测 | [时间换算、标定与 ATE](docs/experiments/m2dgr-gate/README.md) | [m2dgr_gate.launch](src/yh_livo/launch/m2dgr_gate.launch) |

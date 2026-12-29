@@ -1,0 +1,7 @@
+﻿数据集,配置,位姿数,匹配时刻数,前端RMSE_cm,最终RMSE_cm,最终P95_cm,最终最大误差_cm,最终轨迹,回环边数,结果目录
+Quad Easy,ncd.launch camera:=cam0,5964,5961,7.019560,4.376118,8.259289,20.548794,optimized_trajectory.tum,73,easy
+Quad Medium,ncd.launch camera:=cam0,5722,5718,5.853206,4.814165,8.903470,19.578833,optimized_trajectory.tum,69,medium
+Hilti exp07,hilti_exp07.launch camera:=cam0,5249,6,4.451550,4.451550,5.722504,5.741958,optimized_trajectory.tum,0,exp07
+Hilti exp18,hilti_exp18.launch robust_livo:=true,4154,788,11.707102,11.707102,29.566142,32.585755,optimized_trajectory.tum,0,exp18
+Hawkins RC2,mapping_long_corridor.launch corridor_mapping:=true,2756,1366,140.153701,17.297211,28.546393,49.258480,raw_trajectory.tum,未启用,corridor
+UZH Tracking Area Run 2,hilti_uzh.launch livox:=false,891,8900,22.030086,22.030086,29.571195,1023.401116,optimized_trajectory.tum,0,uzh

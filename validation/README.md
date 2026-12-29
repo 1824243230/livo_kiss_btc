@@ -2,6 +2,10 @@
 
 [运行入口](../scripts/README.md) · [工程结构](../docs/development.md) · [论文对照目标](../docs/experiments/evaluation-targets.md)
 
+## 多数据集位置误差
+
+[2026-12-29 位置 RMSE 报告](rmse_0f945fb/README.md)覆盖 6 个数据包、11 组建图配置和一次固定地图冷启动定位。可查看[主表（厘米）](rmse_0f945fb/results.csv)、[全部建图结果（米）](rmse_0f945fb/summary.csv)和[误差曲线](rmse_0f945fb/rmse.png)。
+
 ## Hilti 与 Newer College
 
 [2026-12-23 Batch-LIO 前端对照](batch_frontend_20261223/README.md)记录了运行时优化的逐帧一致性、分位耗时，以及 IMU 积分、时间分组、残差降权和稀疏补匹配的独立实验。

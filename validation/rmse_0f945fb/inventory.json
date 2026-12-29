@@ -1,0 +1,100 @@
+{
+  "2021-07-01-10-37-38-quad-easy": {
+    "path": "2021-07-01-10-37-38-quad-easy/2021-07-01-10-37-38-quad-easy.bag",
+    "seconds": 198.99925422668457,
+    "start": 1625132069.000386,
+    "end": 1625132267.9996402,
+    "counts": {
+      "/alphasense_driver_ros/cam0/compressed": 5971,
+      "/alphasense_driver_ros/cam1/compressed": 5970,
+      "/alphasense_driver_ros/cam3/compressed": 5970,
+      "/alphasense_driver_ros/cam4/compressed": 5971,
+      "/alphasense_driver_ros/imu": 39763,
+      "/os_cloud_node/imu": 19902,
+      "/os_cloud_node/points": 1991,
+      "/os_node/imu_packets": 19899,
+      "/os_node/lidar_packets": 127372
+    }
+  },
+  "2021-07-01-11-31-35_0-quad-medium": {
+    "path": "2021-07-01-11-31-35_0-quad-medium/2021-07-01-11-31-35_0-quad-medium.bag",
+    "seconds": 190.9986436367035,
+    "start": 1625135500.0000038,
+    "end": 1625135690.9986475,
+    "counts": {
+      "/alphasense_driver_ros/cam0/compressed": 5730,
+      "/alphasense_driver_ros/cam1/compressed": 5730,
+      "/alphasense_driver_ros/cam3/compressed": 5730,
+      "/alphasense_driver_ros/cam4/compressed": 5730,
+      "/alphasense_driver_ros/imu": 38158,
+      "/os_cloud_node/imu": 19097,
+      "/os_cloud_node/points": 1910,
+      "/os_node/imu_packets": 19098,
+      "/os_node/lidar_packets": 122246
+    }
+  },
+  "UZH_Tracking_Area_Run_2": {
+    "path": "Hilti-2021/UZH_Tracking_Area_Run_2/UZH_Tracking_Area_Run_2.bag",
+    "seconds": 89.46051287651062,
+    "start": 1630577757.4688497,
+    "end": 1630577846.9293625,
+    "counts": {
+      "/alphasense/cam0/image_raw": 895,
+      "/alphasense/cam1/image_raw": 891,
+      "/alphasense/cam2/image_raw": 894,
+      "/alphasense/cam3/image_raw": 894,
+      "/alphasense/cam4/image_raw": 893,
+      "/alphasense/imu": 17877,
+      "/alphasense/imu_adis": 73100,
+      "/livox/lidar": 895,
+      "/os_cloud_node/imu": 8946,
+      "/os_cloud_node/points": 895,
+      "/tf": 10733,
+      "/tf_static": 13006,
+      "/vicon/phasma": 10735
+    }
+  },
+  "exp18_corridor_lower_gallery_2": {
+    "path": "Hilti-2021_exp18_corridor_lower_gallery_2/exp18_corridor_lower_gallery_2.bag",
+    "seconds": 109.36818838119507,
+    "start": 1649856227.6426337,
+    "end": 1649856337.010822,
+    "counts": {
+      "/Point_name": 3,
+      "/alphasense/cam0/image_raw": 4376,
+      "/alphasense/cam1/image_raw": 4376,
+      "/alphasense/cam2/image_raw": 4376,
+      "/alphasense/cam3/image_raw": 4376,
+      "/alphasense/cam4/image_raw": 4376,
+      "/alphasense/imu": 43656,
+      "/hesai/pandar": 1094
+    }
+  },
+  "exp07_long_corridor": {
+    "path": "Hilti-2022/exp07_long_corridor.bag",
+    "seconds": 132.19969987869263,
+    "start": 1646404202.0972295,
+    "end": 1646404334.2969294,
+    "counts": {
+      "/Point_name": 6,
+      "/alphasense/cam0/image_raw": 5288,
+      "/alphasense/cam1/image_raw": 5288,
+      "/alphasense/cam2/image_raw": 5288,
+      "/alphasense/cam3/image_raw": 5288,
+      "/alphasense/cam4/image_raw": 5288,
+      "/alphasense/imu": 52757,
+      "/hesai/pandar": 1322
+    }
+  },
+  "raw_data_core_2023-07-25-03-01-44": {
+    "path": "Long_Corridor_Rosbag/raw_data_core_2023-07-25-03-01-44.bag",
+    "seconds": 279.9965486526489,
+    "start": 1690254112.8217413,
+    "end": 1690254392.81829,
+    "counts": {
+      "/camera_1/image_raw": 6720,
+      "/imu/data": 55957,
+      "/velodyne_packets": 2777
+    }
+  }
+}
